@@ -152,4 +152,31 @@ describe('CEP host command cleanup', () => {
     assert.deepEqual(host.calls, balancedCalls);
     assert.equal(host.responses[0].data, 42);
   });
+
+  it('keeps listener state when the host script loads again in the same engine', () => {
+    const host = createHost();
+    const folder = { fsName: '/docs/ae-mcp-commands', exists: true };
+    host.context.AEMCP.commandsFolder = folder;
+    host.context.AEMCP.processedCommands['a.json'] = true;
+
+    vm.runInContext(hostSource, host.context);
+
+    assert.equal(host.context.AEMCP.commandsFolder, folder);
+    assert.equal(host.context.AEMCP.processedCommands['a.json'], true);
+  });
+
+  it('finds the commands folder for cleanup without initMCP', () => {
+    const host = createHost();
+    const created: string[] = [];
+    host.context.Folder = class {
+      static myDocuments = { fsName: '/docs' };
+      exists = false;
+      constructor(public fsName: string) {}
+      create() { created.push(this.fsName); this.exists = true; }
+      getFiles() { return []; }
+    };
+
+    assert.deepEqual(JSON.parse(host.context.cleanupProcessedFiles()), { cleaned: 0 });
+    assert.deepEqual(created, ['/docs/ae-mcp-commands']);
+  });
 });
