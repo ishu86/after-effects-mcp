@@ -116,15 +116,15 @@ const ERROR_PATTERNS: Array<{ pattern: RegExp; code: AEErrorCode }> = [
 const ERROR_MESSAGES: Record<AEErrorCode, { message: string; suggestion: string }> = {
   [AEErrorCode.NOT_RUNNING]: {
     message: 'After Effects does not appear to be running',
-    suggestion: 'Please start After Effects and ensure the AE-MCP extension panel is visible.'
+    suggestion: 'Please start After Effects. The AE-MCP extension starts with it; opening the panel is optional.'
   },
   [AEErrorCode.EXTENSION_NOT_LOADED]: {
     message: 'The AE-MCP CEP extension is not loaded',
-    suggestion: 'Open After Effects and go to Window > Extensions > AE-MCP to load the panel.'
+    suggestion: 'Start After Effects with the AE-MCP extension installed. If you just installed it, restart After Effects. Window > Extensions > AE-MCP shows the listener status.'
   },
   [AEErrorCode.TIMEOUT]: {
     message: 'Command timed out waiting for After Effects response',
-    suggestion: 'Check if After Effects is responding. Try restarting the application or the extension panel.'
+    suggestion: 'Check if After Effects is responding and no dialog is open. If it keeps happening, restart After Effects.'
   },
   [AEErrorCode.NO_PROJECT]: {
     message: 'No project is currently open in After Effects',

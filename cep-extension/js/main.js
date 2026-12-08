@@ -1,238 +1,103 @@
-/**
- * AE-MCP CEP Panel JavaScript
- *
- * Manages the CEP panel UI and communication with the host script.
- */
+var LISTENER_SILENCE_LIMIT_MS = 6000;
+var STATUS_REFRESH_INTERVAL_MS = 2000;
+var LOG_LINE_LIMIT = 100;
 
-// CSInterface instance
-let csInterface;
-let pollInterval = null;
-let isRunning = false;
-let statusElement;
-let logElement;
+var csInterface;
+var statusElement;
+var logElement;
+var listenerStatus = null;
+var listenerLastSeenAt = 0;
+var hostStatus = null;
+var panelOpenedAt = Date.now();
 
-/**
- * Initialize the panel
- */
 function init() {
   csInterface = new CSInterface();
-
-  // Get DOM elements
   statusElement = document.getElementById('status');
   logElement = document.getElementById('log');
 
-  // Set up event listeners
-  document.getElementById('startBtn').addEventListener('click', startMCP);
-  document.getElementById('stopBtn').addEventListener('click', stopMCP);
+  document.getElementById('startBtn').addEventListener('click', function () {
+    sendToListener(BRIDGE_EVENTS.start);
+  });
+  document.getElementById('stopBtn').addEventListener('click', function () {
+    sendToListener(BRIDGE_EVENTS.stop);
+  });
   document.getElementById('cleanupBtn').addEventListener('click', cleanup);
 
-  // Initialize the host script
-  evalScript('initMCP()', (result) => {
-    try {
-      const data = JSON.parse(result);
-      if (data.success) {
-        log('MCP initialized. Folder: ' + data.folder);
-        startPolling();
-      } else {
-        log('Failed to initialize MCP');
-      }
-    } catch (e) {
-      log('Error parsing init result: ' + e);
-    }
-  });
+  csInterface.addEventListener(BRIDGE_EVENTS.status, receiveListenerStatus);
 
-  // Update status periodically
-  setInterval(updateStatus, 5000);
-  updateStatus();
-
-  log('AE-MCP Panel loaded');
+  refreshStatus();
+  setInterval(refreshStatus, STATUS_REFRESH_INTERVAL_MS);
+  log('AE-MCP panel loaded. Commands are handled by the background listener; this panel is optional.');
 }
 
-/**
- * Start the MCP bridge
- */
-function startMCP() {
-  if (isRunning) {
-    log('MCP is already running');
-    return;
-  }
+function sendToListener(type) {
+  csInterface.dispatchEvent(new CSEvent(type, 'APPLICATION'));
+}
 
-  evalScript('initMCP()', (result) => {
-    try {
-      const data = JSON.parse(result);
-      if (data.success) {
-        log('MCP started');
-        startPolling();
-      }
-    } catch (e) {
-      log('Error starting MCP: ' + e);
-    }
+function receiveListenerStatus(event) {
+  var next = parseEventData(event);
+  if (!next) return;
+
+  var previous = listenerStatus;
+  listenerStatus = next;
+  listenerLastSeenAt = Date.now();
+
+  if (!previous) {
+    log('Background listener ' + (next.running ? 'running' : 'stopped') + '. Folder: ' + next.folder);
+  } else if (previous.running !== next.running) {
+    log('Background listener ' + (next.running ? 'started' : 'stopped'));
+  } else if (next.processedCount > previous.processedCount) {
+    log('Processed ' + (next.processedCount - previous.processedCount) + ' command(s)');
+  }
+  if (next.lastError && (!previous || previous.lastError !== next.lastError)) {
+    log('Listener error: ' + next.lastError);
+  }
+  render();
+}
+
+function refreshStatus() {
+  sendToListener(BRIDGE_EVENTS.statusRequest);
+  csInterface.evalScript('getMCPStatus()', function (result) {
+    hostStatus = parseHostResult(result);
+    render();
   });
 }
 
-/**
- * Stop the MCP bridge
- */
-function stopMCP() {
-  if (!isRunning) {
-    log('MCP is not running');
-    return;
-  }
-
-  stopPolling();
-
-  evalScript('stopMCP()', (result) => {
-    log('MCP stopped');
-    updateStatus();
-  });
+function listenerIsSilent() {
+  var lastHeard = listenerLastSeenAt || panelOpenedAt;
+  return Date.now() - lastHeard > LISTENER_SILENCE_LIMIT_MS;
 }
 
-/**
- * Start polling for commands
- */
-function startPolling() {
-  if (pollInterval) {
-    return;
-  }
-
-  isRunning = true;
-  document.getElementById('startBtn').disabled = true;
-  document.getElementById('stopBtn').disabled = false;
-
-  pollInterval = setInterval(() => {
-    evalScript('processCommands()', (result) => {
-      try {
-        const data = JSON.parse(result);
-        if (data.processed > 0) {
-          log('Processed ' + data.processed + ' command(s)');
-        }
-      } catch (e) {
-        // Ignore parse errors during polling
-      }
-    });
-  }, 100);
-
-  log('Started polling for commands');
-  updateStatus();
+function describeListener() {
+  if (listenerIsSilent()) return 'Not responding. Restart After Effects after installing AE-MCP.';
+  if (!listenerStatus) return 'Checking...';
+  return listenerStatus.running ? 'Running' : 'Stopped';
 }
 
-/**
- * Stop polling for commands
- */
-function stopPolling() {
-  if (pollInterval) {
-    clearInterval(pollInterval);
-    pollInterval = null;
-  }
+function render() {
+  var running = !!(listenerStatus && listenerStatus.running && !listenerIsSilent());
+  document.getElementById('startBtn').disabled = running;
+  document.getElementById('stopBtn').disabled = !running;
 
-  isRunning = false;
-  document.getElementById('startBtn').disabled = false;
-  document.getElementById('stopBtn').disabled = true;
-
-  log('Stopped polling');
+  statusElement.textContent = [
+    'Listener: ' + describeListener(),
+    'AE Version: ' + (hostStatus ? hostStatus.aeVersion : 'unknown'),
+    'Project: ' + ((hostStatus && hostStatus.project) || 'None'),
+    'Commands Processed: ' + (listenerStatus ? listenerStatus.processedCount : 0)
+  ].join('\n');
 }
 
-/**
- * Clean up old files
- */
 function cleanup() {
-  evalScript('cleanupProcessedFiles()', (result) => {
-    try {
-      const data = JSON.parse(result);
-      log('Cleaned up ' + data.cleaned + ' old file(s)');
-    } catch (e) {
-      log('Error during cleanup: ' + e);
-    }
+  csInterface.evalScript('cleanupProcessedFiles()', function (result) {
+    var data = parseHostResult(result);
+    log(data ? 'Cleaned up ' + data.cleaned + ' old file(s)' : 'Cleanup failed: ' + result);
   });
 }
 
-/**
- * Update status display
- */
-function updateStatus() {
-  evalScript('getMCPStatus()', (result) => {
-    try {
-      const data = JSON.parse(result);
-      let statusText = '';
-      statusText += 'Status: ' + (isRunning ? 'Running' : 'Stopped') + '\n';
-      statusText += 'AE Version: ' + data.aeVersion + '\n';
-      statusText += 'Project: ' + (data.project || 'None') + '\n';
-      statusText += 'Commands Processed: ' + data.processedCount;
-
-      statusElement.textContent = statusText;
-    } catch (e) {
-      statusElement.textContent = 'Error getting status';
-    }
-  });
-}
-
-/**
- * Add a log entry
- */
 function log(message) {
-  const timestamp = new Date().toLocaleTimeString();
-  const entry = '[' + timestamp + '] ' + message + '\n';
-
-  logElement.textContent += entry;
-
-  // Auto-scroll to bottom
+  var lines = (logElement.textContent + '[' + new Date().toLocaleTimeString() + '] ' + message + '\n').split('\n');
+  logElement.textContent = lines.slice(-LOG_LINE_LIMIT).join('\n');
   logElement.scrollTop = logElement.scrollHeight;
-
-  // Limit log size
-  const lines = logElement.textContent.split('\n');
-  if (lines.length > 100) {
-    logElement.textContent = lines.slice(-100).join('\n');
-  }
 }
 
-/**
- * Evaluate a script in the host
- */
-function evalScript(script, callback) {
-  csInterface.evalScript(script, callback || function() {});
-}
-
-/**
- * Persist panel state
- */
-function persistState() {
-  const state = {
-    isRunning: isRunning
-  };
-  csInterface.setPersistentData('aemcp_state', JSON.stringify(state));
-}
-
-/**
- * Restore panel state
- */
-function restoreState() {
-  const stateStr = csInterface.getPersistentData('aemcp_state');
-  if (stateStr) {
-    try {
-      const state = JSON.parse(stateStr);
-      if (state.isRunning) {
-        startMCP();
-      }
-    } catch (e) {
-      // Ignore
-    }
-  }
-}
-
-// Initialize when DOM is ready
-document.addEventListener('DOMContentLoaded', () => {
-  init();
-
-  // Auto-start after a short delay
-  setTimeout(() => {
-    if (!isRunning) {
-      startMCP();
-    }
-  }, 1000);
-});
-
-// Handle panel close
-window.addEventListener('beforeunload', () => {
-  persistState();
-  stopPolling();
-});
+document.addEventListener('DOMContentLoaded', init);

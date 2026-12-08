@@ -126,8 +126,9 @@ export class FileCommunicator {
         this.logger.error('Command timeout', { commandId });
         reject(new Error(
           `Command timeout after ${this.commandTimeout}ms. ` +
-          'Make sure After Effects is running and the CEP extension is loaded. ' +
-          'The extension panel should be visible in Window > Extensions > AE-MCP.'
+          'Make sure After Effects is running and the AE-MCP extension is installed. ' +
+          'It starts with After Effects; if you just installed it, restart After Effects. ' +
+          'Window > Extensions > AE-MCP shows the listener status.'
         ));
       }, this.commandTimeout);
 

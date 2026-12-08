@@ -5,35 +5,35 @@
  * IMPORTANT: This file MUST be ES3 compatible!
  */
 
-// Global state
-var AEMCP = {
+var AEMCP = typeof AEMCP !== "undefined" ? AEMCP : {
   commandsFolder: null,
   processedCommands: {},
-  pollInterval: 100, // ms
   isRunning: false,
-  clientPrefixes: {},
   commandInProgress: false
 };
+
+function getCommandsFolder() {
+  if (!AEMCP.commandsFolder) {
+    AEMCP.commandsFolder = new Folder(Folder.myDocuments.fsName + "/ae-mcp-commands");
+  }
+  if (!AEMCP.commandsFolder.exists) {
+    AEMCP.commandsFolder.create();
+  }
+  return AEMCP.commandsFolder;
+}
 
 /**
  * Initialize the MCP bridge
  */
 function initMCP() {
-  // Set up commands folder in Documents
-  var documentsPath = Folder.myDocuments.fsName;
-  AEMCP.commandsFolder = new Folder(documentsPath + "/ae-mcp-commands");
-
-  if (!AEMCP.commandsFolder.exists) {
-    AEMCP.commandsFolder.create();
-  }
-
+  var folder = getCommandsFolder();
   AEMCP.isRunning = true;
-  return JSON.stringify({ success: true, folder: AEMCP.commandsFolder.fsName });
+  return JSON.stringify({ success: true, folder: folder.fsName });
 }
 
 /**
  * Process pending commands
- * Called periodically by the CEP panel
+ * Called by the background listener when command files are waiting
  */
 function processCommands() {
   if (!AEMCP.commandsFolder || !AEMCP.commandsFolder.exists) {
@@ -90,9 +90,8 @@ function processCommandFile(file) {
     return 1;
   }
 
-  // Reentrancy guard: the CEP panel polls processCommands() every 100ms
-  // via an async evalScript() call, without waiting for the previous poll
-  // to finish. ExtendScript itself is single-threaded so true overlap is
+  // Reentrancy guard: the background listener calls processCommands()
+  // through an async evalScript() call. ExtendScript itself is single-threaded so true overlap is
   // rare, but if a previous command is still inside a blocking dialog
   // (see below) when a poll fires, we must not open a second, nested
   // undo group on top of one that hasn't closed yet - that is exactly
@@ -234,15 +233,12 @@ function extractCommandId(filename) {
  * Clean up old processed files
  */
 function cleanupProcessedFiles(maxAge) {
-  if (!AEMCP.commandsFolder || !AEMCP.commandsFolder.exists) {
-    return JSON.stringify({ cleaned: 0 });
-  }
-
+  var folder = getCommandsFolder();
   maxAge = maxAge || 3600000; // Default 1 hour
   var now = new Date().getTime();
   var cleaned = 0;
 
-  var files = AEMCP.commandsFolder.getFiles("*.processed");
+  var files = folder.getFiles("*.processed");
   for (var i = 0; i < files.length; i++) {
     var file = files[i];
     var modified = file.modified.getTime();
@@ -254,7 +250,7 @@ function cleanupProcessedFiles(maxAge) {
   }
 
   // Also clean up response files
-  files = AEMCP.commandsFolder.getFiles("*.response");
+  files = folder.getFiles("*.response");
   for (var i = 0; i < files.length; i++) {
     var file = files[i];
     var modified = file.modified.getTime();

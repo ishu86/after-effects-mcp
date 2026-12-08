@@ -107,9 +107,9 @@ The Claude Code skill provides specialized knowledge about After Effects workflo
 
 ### Step 4: Launch After Effects
 
-1. Start **After Effects 2024+**
-2. Open **Window > Extensions > AE-MCP**
-3. The panel will auto-start and begin listening for commands
+1. Start **After Effects 2024+**. If it was already open while you installed, restart it.
+2. That's it: a hidden AE-MCP listener starts with After Effects and picks up commands.
+3. Optional: open **Window > Extensions > AE-MCP** to see the listener status, stop or start it, and clean up old command files.
 
 ---
 
@@ -236,8 +236,10 @@ after-effects-mcp/
 │   └── presets/                  # Animation, expression, effect presets
 ├── cep-extension/                # After Effects extension
 │   ├── CSXS/manifest.xml
+│   ├── background.html           # Hidden listener, starts with AE
 │   ├── jsx/host.jsx              # ExtendScript host
-│   └── js/main.js                # Panel JavaScript
+│   ├── js/bridge.js              # Listener loop and panel events
+│   └── js/main.js                # Optional status panel
 ├── SKILL/                        # Claude Code skill
 │   ├── SKILL.md                  # Skill definition
 │   └── examples.md               # Animation examples
@@ -252,8 +254,8 @@ AI Assistant (Claude)
    MCP Server (Node.js)
         ↓ Write JSON command
    ~/Documents/ae-mcp-commands/
-        ↓ Poll every 100ms
-   CEP Extension
+        ↓ Checked every 100ms (Node fs, no AE call while idle)
+   Hidden CEP listener
         ↓ Execute script
    After Effects DOM
         ↓ Write response
@@ -270,16 +272,17 @@ AI Assistant (Claude)
 1. Verify debug mode is enabled (the install script does this automatically)
 2. Restart After Effects completely
 3. Check extension location:
-   - **macOS:** `~/Library/Application Support/Adobe/CEP/extensions/ae-mcp`
-   - **Windows:** `%APPDATA%\Adobe\CEP\extensions\ae-mcp`
+   - **macOS:** `~/Library/Application Support/Adobe/CEP/extensions/com.aemcp.panel`
+   - **Windows:** `%APPDATA%\Adobe\CEP\extensions\com.aemcp.panel`
 </details>
 
 <details>
 <summary><strong>Commands timing out</strong></summary>
 
-1. Ensure the AE-MCP panel is **visible** in After Effects
-2. Check `~/Documents/ae-mcp-commands/` for command files
-3. Look at the panel's log for errors
+1. Restart After Effects if you installed or updated AE-MCP while it was open
+2. Open **Window > Extensions > AE-MCP**. "Listener: Not responding" means the hidden listener did not start; reinstall the extension and restart After Effects. "Stopped" means someone pressed Stop; press Start
+3. Close any open dialog in After Effects; commands wait until it is closed
+4. Check `~/Documents/ae-mcp-commands/` for command files and look at the panel's log for errors
 </details>
 
 <details>
