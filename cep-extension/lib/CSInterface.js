@@ -122,6 +122,41 @@ CSInterface.prototype.closeExtension = function() {
 };
 
 /**
+ * Registers a listener for a CEP event (same as Adobe's CSInterface)
+ */
+CSInterface.prototype.addEventListener = function(type, listener, obj) {
+  window.__adobe_cep__.addEventListener(type, listener, obj);
+};
+
+/**
+ * Removes a CEP event listener (same as Adobe's CSInterface)
+ */
+CSInterface.prototype.removeEventListener = function(type, listener, obj) {
+  window.__adobe_cep__.removeEventListener(type, listener, obj);
+};
+
+/**
+ * Dispatches a CEP event; object data is sent as JSON (same as Adobe's CSInterface)
+ */
+CSInterface.prototype.dispatchEvent = function(event) {
+  if (typeof event.data === 'object') {
+    event.data = JSON.stringify(event.data);
+  }
+  window.__adobe_cep__.dispatchEvent(event);
+};
+
+/**
+ * A CEP event (same fields as Adobe's CSEvent)
+ */
+function CSEvent(type, scope, appId, extensionId) {
+  this.type = type;
+  this.scope = scope;
+  this.appId = appId;
+  this.extensionId = extensionId;
+}
+CSEvent.prototype.data = '';
+
+/**
  * System path types
  */
 CSInterface.prototype.SYSTEM_PATH = {
