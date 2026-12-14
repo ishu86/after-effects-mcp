@@ -135,9 +135,9 @@ cp SKILL/SKILL.md ~/.claude/skills/ae-mcp/SKILL.md
 
 ### Step 4: Launch After Effects
 
-1. Start (or restart) **After Effects 2024+**
-2. Open **Window > Extensions > AE-MCP**
-3. Keep the panel open (docking it into a side panel is recommended). It watches `~/Documents/ae-mcp-commands/` with zero idle `evalScript` overhead.
+1. Start **After Effects 2024+** (restart it if it was already open during installation).
+2. A hidden AE-MCP background listener starts automatically with After Effects and watches `~/Documents/ae-mcp-commands/` with zero idle `evalScript` overhead.
+3. Optional: open **Window > Extensions > AE-MCP** to view listener status, pause/resume listening, or clean up old files.
 
 ---
 
@@ -234,11 +234,13 @@ after-effects-mcp/
 │   │   └── generators/                   # ES3 ExtendScript generators + regressions
 │   ├── presets/                          # Effect, expression, motion-graphics & animation presets
 │   └── types/                            # AE property aliases, MCP types & JSON schemas
-├── cep-extension/                        # After Effects CEP panel (com.aemcp.panel)
-│   ├── index.html                        # Panel UI
+├── cep-extension/                        # After Effects CEP extension (com.aemcp.panel + com.aemcp.background)
+│   ├── background.html                   # Hidden background listener started with AE
+│   ├── index.html                        # Optional status panel UI
 │   ├── CSXS/manifest.xml                 # CEP 12 manifest (--enable-nodejs, --mixed-context)
-│   ├── js/main.js                        # Node fs folder watcher + evalInFlight lock
-│   ├── jsx/host.jsx                      # ES3 ExtendScript host & undo/dialog cleanup
+│   ├── js/bridge.js                      # Zero-idle-IPC Node fs watcher, CSEvent bridge & stuck-file guard
+│   ├── js/main.js                        # Event-driven status panel (no periodic evalScript polling)
+│   ├── jsx/host.jsx                      # ES3 ExtendScript host & undo-mismatch/dialog protection
 │   ├── css/style.css                     # Panel styles
 │   └── lib/CSInterface.js                # CEP bridge helper
 ├── SKILL/
@@ -301,9 +303,9 @@ If a floating `AE-MCP` window was dragged outside monitor bounds, `host.jsx` (`i
 <details>
 <summary><strong>Commands timing out</strong></summary>
 
-1. Ensure the **AE-MCP** panel is open (**Window > Extensions > AE-MCP**) and shows `Status: Running`.
-2. Verify no modal dialog (alert, save prompt, or file picker) is blocking After Effects.
-3. Check `~/Documents/ae-mcp-commands/` for stuck `.json` files and inspect the panel log.
+1. Restart After Effects if you installed or updated AE-MCP while it was already open.
+2. Open **Window > Extensions > AE-MCP** to inspect status ("Not responding" means AE needs a restart to launch the background listener; "Stopped" means listening was paused — press **Start**).
+3. Verify no modal dialog (alert, save prompt, or file picker) is blocking After Effects.
 4. For long renders, prefer `queue_in_ame` over `control_render(action="start")`, which synchronously blocks the CEP bridge until rendering finishes.
 </details>
 

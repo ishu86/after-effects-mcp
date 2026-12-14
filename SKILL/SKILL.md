@@ -5,7 +5,7 @@ description: Drive Adobe After Effects through the ae-mcp tools. Use when the us
 
 # After Effects MCP
 
-These tools send ExtendScript to After Effects through a CEP panel. **The AE-MCP panel must be open** (Window > Extensions > AE-MCP). If every call times out, ask the user to open it.
+These tools send ExtendScript to After Effects through the AE-MCP CEP extension, which starts automatically in the background when After Effects opens. Opening **Window > Extensions > AE-MCP** is optional and shows the listener status. If every call times out, ask the user to check that After Effects is open (restarting it if AE-MCP was just installed) and no modal dialog is blocking it.
 
 ## Before you act
 
@@ -196,7 +196,7 @@ Check a particle setup with `render_frame` before calling it done - these parame
 
 | Error | Likely cause |
 |---|---|
-| Timeout on every call | AE-MCP panel closed, or a modal dialog open in After Effects |
+| Timeout on every call | After Effects not open, AE not restarted after installing AE-MCP, listener stopped in Window > Extensions > AE-MCP, or a modal dialog open in After Effects |
 | "Property not found" | Dotted path, wrong group name (`Group 1`, not `Shape 1`), or the property doesn't exist on this layer type |
 | "property or a parent property is hidden" | Renderer doesn't support it (see 3D), layer isn't 3D, or you asked for extrusion on a solid |
 | "Value is undefined" | Enum written in the wrong case, such as `"Screen"` instead of `SCREEN` |

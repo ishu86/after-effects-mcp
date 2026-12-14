@@ -52,11 +52,9 @@ echo The extension has been installed to:
 echo   %INSTALL_DIR%
 echo.
 echo To use the extension:
-echo 1. Start After Effects 2024 or later
-echo 2. Go to Window ^> Extensions ^> AE-MCP
-echo 3. The panel will auto-start and begin listening for commands
-echo.
-echo Note: If After Effects is running, you may need to restart it.
+echo 1. Start After Effects 2024 or later (restart it if it is already open)
+echo 2. AE-MCP starts listening for commands automatically
+echo 3. Optional: Window ^> Extensions ^> AE-MCP shows the listener status
 echo.
 
 pause

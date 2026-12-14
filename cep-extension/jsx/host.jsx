@@ -16,17 +16,40 @@ var AEMCP = (typeof AEMCP !== "undefined" && AEMCP) ? AEMCP : {
   commandInProgress: false
 };
 
+function getCommandsFolder() {
+  if (!AEMCP.commandsFolder) {
+    var documentsPath = Folder.myDocuments.fsName;
+    AEMCP.commandsFolder = new Folder(documentsPath + "/ae-mcp-commands");
+  }
+  if (!AEMCP.commandsFolder.exists) {
+    AEMCP.commandsFolder.create();
+  }
+  return AEMCP.commandsFolder;
+}
+
+function getHostProjectLabel() {
+  try {
+    if (typeof app !== "undefined" && app && app.project && app.project.file) {
+      return app.project.file.name;
+    }
+  } catch (eProj) {}
+  return "Untitled";
+}
+
+function getHostVersionLabel() {
+  try {
+    if (typeof app !== "undefined" && app && app.version) {
+      return app.version;
+    }
+  } catch (eVer) {}
+  return "Unknown";
+}
+
 /**
  * Initialize the MCP bridge
  */
 function initMCP() {
-  // Set up commands folder in Documents
-  var documentsPath = Folder.myDocuments.fsName;
-  AEMCP.commandsFolder = new Folder(documentsPath + "/ae-mcp-commands");
-
-  if (!AEMCP.commandsFolder.exists) {
-    AEMCP.commandsFolder.create();
-  }
+  var folder = getCommandsFolder();
 
   // Self-heal off-screen floating panel coordinates if dragged past display bounds
   if (typeof app !== "undefined" && app && app.preferences && typeof PREFType !== "undefined") {
@@ -46,7 +69,12 @@ function initMCP() {
   }
 
   AEMCP.isRunning = true;
-  return JSON.stringify({ success: true, folder: AEMCP.commandsFolder.fsName });
+  return JSON.stringify({
+    success: true,
+    folder: folder.fsName,
+    aeVersion: getHostVersionLabel(),
+    project: getHostProjectLabel()
+  });
 }
 
 /**
@@ -94,7 +122,12 @@ function processCommands() {
     }
   }
 
-  return JSON.stringify({ processed: processed, hasMore: hasMore });
+  return JSON.stringify({
+    processed: processed,
+    hasMore: hasMore,
+    aeVersion: getHostVersionLabel(),
+    project: getHostProjectLabel()
+  });
 }
 
 /**
@@ -351,15 +384,13 @@ function extractCommandId(filename) {
  * Clean up old processed files
  */
 function cleanupProcessedFiles(maxAge) {
-  if (!AEMCP.commandsFolder || !AEMCP.commandsFolder.exists) {
-    return JSON.stringify({ cleaned: 0 });
-  }
+  var folder = getCommandsFolder();
 
   maxAge = maxAge || 3600000; // Default 1 hour
   var now = new Date().getTime();
   var cleaned = 0;
 
-  var files = AEMCP.commandsFolder.getFiles("*.processed");
+  var files = folder.getFiles("*.processed");
   for (var i = 0; i < files.length; i++) {
     var file = files[i];
     var modified = file.modified.getTime();
@@ -371,7 +402,7 @@ function cleanupProcessedFiles(maxAge) {
   }
 
   // Also clean up response files
-  files = AEMCP.commandsFolder.getFiles("*.response");
+  files = folder.getFiles("*.response");
   for (var i = 0; i < files.length; i++) {
     var file = files[i];
     var modified = file.modified.getTime();

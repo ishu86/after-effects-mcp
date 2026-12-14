@@ -2,6 +2,7 @@
 <ExtensionManifest xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ExtensionBundleId="com.aemcp.panel" ExtensionBundleVersion="1.0.0" Version="12.0">
   <ExtensionList>
     <Extension Id="com.aemcp.panel" Version="1.0.0"/>
+    <Extension Id="com.aemcp.background" Version="1.0.0"/>
   </ExtensionList>
   <ExecutionEnvironment>
     <HostList>
@@ -46,6 +47,34 @@
             <Icon Type="Normal">./icons/icon.png</Icon>
             <Icon Type="RollOver">./icons/icon-hover.png</Icon>
           </Icons>
+        </UI>
+      </DispatchInfo>
+    </Extension>
+    <Extension Id="com.aemcp.background">
+      <DispatchInfo>
+        <Resources>
+          <MainPath>./background.html</MainPath>
+          <ScriptPath>./jsx/host.jsx</ScriptPath>
+          <CEFCommandLine>
+            <Parameter>--enable-nodejs</Parameter>
+            <Parameter>--mixed-context</Parameter>
+          </CEFCommandLine>
+        </Resources>
+        <Lifecycle>
+          <AutoVisible>false</AutoVisible>
+          <StartOn>
+            <Event>com.adobe.csxs.events.ApplicationInitialized</Event>
+            <Event>com.adobe.csxs.events.ApplicationActivate</Event>
+          </StartOn>
+        </Lifecycle>
+        <UI>
+          <Type>Custom</Type>
+          <Geometry>
+            <Size>
+              <Height>1</Height>
+              <Width>1</Width>
+            </Size>
+          </Geometry>
         </UI>
       </DispatchInfo>
     </Extension>
