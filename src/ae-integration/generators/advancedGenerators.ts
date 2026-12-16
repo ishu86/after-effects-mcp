@@ -197,7 +197,8 @@ export function generateExecuteExtendscript(params: {
 }
 
 /**
- * Execute multiple AE-MCP tool operations atomically in a single IPC call and single Undo Group.
+ * Execute multiple AE-MCP tool operations in order in a single IPC call and single Undo Group.
+ * Failed steps do not roll back earlier edits.
  */
 export function generateBatchCommands(params: {
   operations: Array<{
@@ -656,30 +657,39 @@ export function generateRenderContactSheet(params: {
     script += '}\n';
   }
 
-  script += 'var renderedFrames = [];\n';
-  script += 'for (var i = 0; i < sampleTimes.length; i++) {\n';
-  script += '  var t = Math.max(0, Math.min(comp.duration, sampleTimes[i]));\n';
-  script += '  var frameFile = new File(outFolder.fsName + "/' + sessionTag + '_f" + i + ".png");\n';
-  script += '  if (frameFile.exists) { frameFile.remove(); }\n';
-  script += '  comp.saveFrameToPng(t, frameFile);\n';
-  script += '  var waited = 0;\n';
-  script += '  while (!frameFile.exists && waited < 15000) { $.sleep(40); waited += 40; }\n';
-  script += '  var lastLen = -1, stable = 0;\n';
-  script += '  while (stable < 2 && waited < 15000) {\n';
-  script += '    $.sleep(35); waited += 35;\n';
-  script += '    if (frameFile.exists && frameFile.length > 0 && frameFile.length === lastLen) { stable++; } else { stable = 0; }\n';
-  script += '    lastLen = frameFile.exists ? frameFile.length : -1;\n';
-  script += '  }\n';
-  script += '  if (!frameFile.exists || frameFile.length <= 0) {\n';
-  script += '    throw new Error("Contact sheet frame render timed out at t=" + t + "s");\n';
-  script += '  }\n';
-  script += '  renderedFrames.push({\n';
-  script += '    index: i,\n';
-  script += '    time: t,\n';
-  script += '    frame: Math.round(t * comp.frameRate),\n';
-  script += '    path: frameFile.fsName\n';
-  script += '  });\n';
-  script += '}\n';
+	script += 'var renderedFrames = [];\n';
+	script += 'var frameFile = null;\n';
+	script += 'try {\n';
+	script += '  for (var i = 0; i < sampleTimes.length; i++) {\n';
+	script += '    var t = Math.max(0, Math.min(comp.duration, sampleTimes[i]));\n';
+	script += '    frameFile = new File(outFolder.fsName + "/' + sessionTag + '_f" + i + ".png");\n';
+	script += '    if (frameFile.exists) { frameFile.remove(); }\n';
+	script += '    comp.saveFrameToPng(t, frameFile);\n';
+	script += '    var waited = 0;\n';
+	script += '    while (!frameFile.exists && waited < 15000) { $.sleep(40); waited += 40; }\n';
+	script += '    var lastLen = -1, stable = 0;\n';
+	script += '    while (stable < 2 && waited < 15000) {\n';
+	script += '      $.sleep(35); waited += 35;\n';
+	script += '      if (frameFile.exists && frameFile.length > 0 && frameFile.length === lastLen) { stable++; } else { stable = 0; }\n';
+	script += '      lastLen = frameFile.exists ? frameFile.length : -1;\n';
+	script += '    }\n';
+	script += '    if (!frameFile.exists || frameFile.length <= 0) {\n';
+	script += '      throw new Error("Contact sheet frame render timed out at t=" + t + "s");\n';
+	script += '    }\n';
+	script += '    renderedFrames.push({\n';
+	script += '      index: i,\n';
+	script += '      time: t,\n';
+	script += '      frame: Math.round(t * comp.frameRate),\n';
+	script += '      path: frameFile.fsName\n';
+	script += '    });\n';
+	script += '  }\n';
+	script += '} catch (eRender) {\n';
+	script += '  for (var ci = 0; ci < renderedFrames.length; ci++) {\n';
+	script += '    try { var cf = new File(renderedFrames[ci].path); if (cf.exists) cf.remove(); } catch (eRm) {}\n';
+	script += '  }\n';
+	script += '  try { if (frameFile && frameFile.exists) frameFile.remove(); } catch (eRmCur) {}\n';
+	script += '  throw eRender;\n';
+	script += '}\n';
 
   script += generateResultObject({
     compId: 'comp.id',

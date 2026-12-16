@@ -15,8 +15,6 @@
 
 AE-MCP connects AI assistants (Antigravity, Claude Desktop, Claude Code, etc.) directly to **Adobe After Effects 2024+**. It provides **117 tools**, **2 MCP resources**, and **2 prompts** to build scenes in batches, animate layers and paths, sync motion to audio beats, inspect whole projects, and export through the Render Queue or Adobe Media Encoder.
 
-> Forked from [`ishu86/after-effects-mcp`](https://github.com/ishu86/after-effects-mcp) with a zero-idle-IPC CEP bridge that prevents Windows input freezes, single-call scene batching, contact-sheet previews, audio beat detection, and an unopinionated [`SKILL/SKILL.md`](SKILL/SKILL.md).
-
 ### Key Features
 
 | Feature | Description |
@@ -43,7 +41,7 @@ AE-MCP connects AI assistants (Antigravity, Claude Desktop, Claude Code, etc.) d
 ### Step 1: Clone and Build the MCP Server
 
 ```bash
-git clone https://github.com/NoobCock/after-effects-mcp.git
+git clone https://github.com/ishu86/after-effects-mcp.git
 cd after-effects-mcp
 npm install
 npm run build

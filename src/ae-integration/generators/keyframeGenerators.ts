@@ -57,16 +57,16 @@ export function generateSetKeyframe(params: {
 }
 
 export interface KeyframeSpec {
-  time: number;
-  value: number | number[] | string | { x: number; y: number; z?: number };
-  inType?: string;
-  outType?: string;
-  inEase?: { speed?: number; influence: number } | Array<{ speed?: number; influence: number }>;
-  outEase?: { speed?: number; influence: number } | Array<{ speed?: number; influence: number }>;
-  spatialLinear?: boolean;
-  spatialInTangent?: number[];
-  spatialOutTangent?: number[];
-  roving?: boolean;
+	time: number;
+	value: number | boolean | number[] | string | { x: number; y: number; z?: number } | { r: number; g: number; b: number; a?: number };
+	inType?: string;
+	outType?: string;
+	inEase?: { speed?: number; influence: number } | Array<{ speed?: number; influence: number }>;
+	outEase?: { speed?: number; influence: number } | Array<{ speed?: number; influence: number }>;
+	spatialLinear?: boolean;
+	spatialInTangent?: number[];
+	spatialOutTangent?: number[];
+	roving?: boolean;
 }
 
 function emitSpatialAndTemporalKeySettings(keyIndexExpr: string, spec: {
@@ -887,37 +887,28 @@ export function generateDeleteKeyframes(params: {
  * Generate script to set a static value on any property path without creating unwanted keyframes.
  */
 export function generateSetPropertyValue(params: {
-  compId?: number;
-  compName?: string;
-  layerIndex?: number;
-  layerName?: string;
-  property: string;
-  value: number | number[] | boolean | string | { x: number; y: number; z?: number } | { r: number; g: number; b: number; a?: number };
+	compId?: number;
+	compName?: string;
+	layerIndex?: number;
+	layerName?: string;
+	property: string;
+	value: number | number[] | boolean | string | { x: number; y: number; z?: number } | { r: number; g: number; b: number; a?: number };
 }): string {
-  if (!params.property) {
-    throw new Error('set_property_value requires property');
-  }
-  let valExpr: string;
-  if (typeof params.value === 'boolean') {
-    valExpr = params.value ? '1' : '0';
-  } else if (params.value !== null && typeof params.value === 'object' && !Array.isArray(params.value) && 'r' in params.value) {
-    const c = params.value as { r: number; g: number; b: number; a?: number };
-    valExpr = c.a !== undefined ? `[${c.r}, ${c.g}, ${c.b}, ${c.a}]` : `[${c.r}, ${c.g}, ${c.b}]`;
-  } else {
-    valExpr = formatKeyframeValue(params.value as any);
-  }
+	if (!params.property) {
+		throw new Error('set_property_value requires property');
+	}
+	const valExpr = formatKeyframeValue(params.value);
 
-  let script = '';
-  script += generateProjectCheck();
-  script += generateCompAccess(params.compId, params.compName);
-  script += generateLayerAccess('comp', params.layerIndex, params.layerName);
-  script += generatePropertyAccess('layer', params.property);
+	let script = '';
+	script += generateProjectCheck();
+	script += generateCompAccess(params.compId, params.compName);
+	script += generateLayerAccess('comp', params.layerIndex, params.layerName);
+	script += generatePropertyAccess('layer', params.property);
 
-  script += 'if (prop.numKeys > 0) {\n';
-  script += '  prop.setValueAtTime(comp.time, ' + valExpr + ');\n';
-  script += '} else {\n';
-  script += '  prop.setValue(' + valExpr + ');\n';
-  script += '}\n';
+	script += 'if (prop.numKeys > 0) {\n';
+	script += '  throw new Error("Property already has " + prop.numKeys + " keyframe(s); use set_keyframe to edit animated properties or delete_keyframes first: ' + escapeString(params.property) + '");\n';
+	script += '}\n';
+	script += 'prop.setValue(' + valExpr + ');\n';
 
   script += generateResultObject({
     layerName: 'layer.name',

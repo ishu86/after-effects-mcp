@@ -56,7 +56,8 @@ export interface CommandFile {
 }
 
 export interface ExecuteScriptOptions {
-  undoGroup?: string | false;
+	undoGroup?: string | false;
+	timeoutMs?: number;
 }
 
 export interface ResponseFile {

@@ -385,18 +385,33 @@ export function buildContactSheetPng(
     throw new Error('No frames returned from After Effects for contact sheet');
   }
 
-  const columns = Math.max(1, Math.min(hostData.frames.length, Math.round(options.columns || 3)));
-  const rows = Math.ceil(hostData.frames.length / columns);
-  const tileWidth = Math.max(120, Math.min(1920, Math.round(options.tileWidth || 480)));
-  const aspect = (hostData.compWidth > 0 && hostData.compHeight > 0)
-    ? (hostData.compHeight / hostData.compWidth)
-    : (9 / 16);
-  const tileHeight = Math.max(68, Math.round(tileWidth * aspect));
-  const gap = 8;
+	const MAX_TILE_DIM = 1920;
+	const MAX_SHEET_PIXELS = 16_777_216; // 16MP (64MB RGBA) budget so a 100x4000 comp doesn't OOM V8
+	const columns = Math.max(1, Math.min(hostData.frames.length, Math.round(options.columns || 3)));
+	const rows = Math.ceil(hostData.frames.length / columns);
+	const aspect = (hostData.compWidth > 0 && hostData.compHeight > 0)
+		? (hostData.compHeight / hostData.compWidth)
+		: (9 / 16);
 
-  const sheetWidth = columns * tileWidth + (columns + 1) * gap;
-  const sheetHeight = rows * tileHeight + (rows + 1) * gap;
-  const canvas = new Uint8Array(sheetWidth * sheetHeight * 4);
+	let tileWidth = Math.max(120, Math.min(MAX_TILE_DIM, Math.round(options.tileWidth || 480)));
+	let tileHeight = Math.max(32, Math.round(tileWidth * aspect));
+	if (tileHeight > MAX_TILE_DIM) {
+		const down = MAX_TILE_DIM / tileHeight;
+		tileHeight = MAX_TILE_DIM;
+		tileWidth = Math.max(32, Math.round(tileWidth * down));
+	}
+
+	const gap = 8;
+	let sheetWidth = columns * tileWidth + (columns + 1) * gap;
+	let sheetHeight = rows * tileHeight + (rows + 1) * gap;
+	if (sheetWidth * sheetHeight > MAX_SHEET_PIXELS) {
+		const fit = Math.sqrt(MAX_SHEET_PIXELS / (sheetWidth * sheetHeight));
+		tileWidth = Math.max(24, Math.floor(tileWidth * fit));
+		tileHeight = Math.max(24, Math.floor(tileHeight * fit));
+		sheetWidth = columns * tileWidth + (columns + 1) * gap;
+		sheetHeight = rows * tileHeight + (rows + 1) * gap;
+	}
+	const canvas = new Uint8Array(sheetWidth * sheetHeight * 4);
 
   // Fill dark neutral background (#121216)
   for (let i = 0; i < canvas.length; i += 4) {

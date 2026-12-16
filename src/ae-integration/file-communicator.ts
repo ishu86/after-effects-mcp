@@ -135,20 +135,24 @@ export class FileCommunicator {
     );
     const tmpPath = `${commandPath}.tmp`;
 
-    return new Promise<MCPResponse>((resolve, reject) => {
-      // Set up timeout
-      const timeout = setTimeout(() => {
-        this.pendingCommands.delete(commandId);
-        this.cleanupCommandFile(commandPath);
+		const effectiveTimeout = (options?.timeoutMs && options.timeoutMs > 0)
+			? options.timeoutMs
+			: this.commandTimeout;
 
-        this.logger.error('Command timeout', { commandId });
-        reject(new Error(
-          `Command timeout after ${this.commandTimeout}ms. ` +
-          'Make sure After Effects is running and the AE-MCP extension is installed. ' +
-          'It starts with After Effects; if you just installed it, restart After Effects. ' +
-          'Window > Extensions > AE-MCP shows the listener status.'
-        ));
-      }, this.commandTimeout);
+		return new Promise<MCPResponse>((resolve, reject) => {
+			// Set up timeout
+			const timeout = setTimeout(() => {
+				this.pendingCommands.delete(commandId);
+				this.cleanupCommandFile(commandPath);
+
+				this.logger.error('Command timeout', { commandId });
+				reject(new Error(
+					`Command timeout after ${effectiveTimeout}ms. ` +
+					'Make sure After Effects is running and the AE-MCP extension is installed. ' +
+					'It starts with After Effects; if you just installed it, restart After Effects. ' +
+					'Window > Extensions > AE-MCP shows the listener status.'
+				));
+			}, effectiveTimeout);
 
       // Store pending command
       this.pendingCommands.set(commandId, {

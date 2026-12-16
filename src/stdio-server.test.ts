@@ -11,26 +11,28 @@ import * as contactSheet from './ae-integration/contactSheet.js';
 import * as audioAnalyzer from './ae-integration/audioAnalyzer.js';
 
 type Handler = (request: any) => Promise<any>;
-type Tool = { name: string; inputSchema: any; generator: (params: any) => string };
+type Tool = { name: string; description: string; inputSchema: any; generator: (params: any) => string };
 
 // Load the real registration/handler code with only the transport and AE IPC
 // mocked. This exercises dispatch without starting AE or creating command files.
 function createServer() {
-  const handlers = new Map<unknown, Handler>();
-  const scripts: string[] = [];
-  const undoOptions: Array<string | false | undefined> = [];
-  class Server {
-    setRequestHandler(schema: unknown, handler: Handler) { handlers.set(schema, handler); }
-    async connect() {}
-  }
-  class FileCommunicator {
-    async executeScript(script: string, options?: { undoGroup?: string | false }) {
-      new vm.Script(script);
-      scripts.push(script);
-      undoOptions.push(options?.undoGroup);
-      return { success: true, data: { accepted: true } };
-    }
-  }
+	const handlers = new Map<unknown, Handler>();
+	const scripts: string[] = [];
+	const undoOptions: Array<string | false | undefined> = [];
+	const timeoutOptions: Array<number | undefined> = [];
+	class Server {
+		setRequestHandler(schema: unknown, handler: Handler) { handlers.set(schema, handler); }
+		async connect() {}
+	}
+	class FileCommunicator {
+		async executeScript(script: string, options?: { undoGroup?: string | false; timeoutMs?: number }) {
+			new vm.Script(script);
+			scripts.push(script);
+			undoOptions.push(options?.undoGroup);
+			timeoutOptions.push(options?.timeoutMs);
+			return { success: true, data: { accepted: true } };
+		}
+	}
   const modules: Record<string, unknown> = {
     '@modelcontextprotocol/sdk/server/index.js': { Server },
     '@modelcontextprotocol/sdk/server/stdio.js': { StdioServerTransport: class {} },
@@ -60,6 +62,7 @@ function createServer() {
     tools: exports.TOOLS!,
     scripts,
     undoOptions,
+    timeoutOptions,
     list: () => handlers.get(schemas.ListToolsRequestSchema)!({}),
     call: (name: string, args: unknown) => handlers.get(schemas.CallToolRequestSchema)!({
       params: { name, arguments: args }
@@ -363,4 +366,33 @@ describe('MCP tool registration and dispatch', () => {
       assert.equal(server.undoOptions[0], `AE-MCP: ${tool}`);
     }
   });
+
+	it('scales render_contact_sheet IPC timeout with frame count and accurately documents batch_commands rollback semantics', async () => {
+		const server = createServer();
+		const batchDef = server.tools.find(t => t.name === 'batch_commands');
+		assert.ok(batchDef);
+		assert.doesNotMatch(batchDef.description, /atomically/i);
+		assert.match(batchDef.description, /do not roll back earlier edits/i);
+
+		server.timeoutOptions.length = 0;
+		const csRes = await server.call('render_contact_sheet', { count: 24 });
+		assert.equal(csRes.isError, false);
+		assert.ok(
+			typeof server.timeoutOptions[0] === 'number' && server.timeoutOptions[0] >= 390000,
+			`Expected scaled timeout >= 390000ms for 24 frames, got ${server.timeoutOptions[0]}`
+		);
+
+		assert.equal((await server.call('modify_text_layer', { layerIndex: 1, justification: 'FULL_CENTER' })).isError, false);
+		assert.match(server.scripts.at(-1)!, /ParagraphJustification\.FULL_JUSTIFY_LASTLINE_CENTER/);
+		assert.equal((await server.call('modify_text_layer', { layerIndex: 1, justification: 'FULL_JUSTIFY_LASTLINE_RIGHT' })).isError, false);
+		assert.match(server.scripts.at(-1)!, /ParagraphJustification\.FULL_JUSTIFY_LASTLINE_RIGHT/);
+
+		assert.equal((await server.call('set_keyframes_batch', {
+			layerIndex: 1,
+			tracks: [
+				{ property: 'Effects/Checkbox/Checkbox', keyframes: [{ time: 0, value: true }] },
+				{ property: 'Effects/Fill/Color', keyframes: [{ time: 0, value: { r: 1, g: 0.5, b: 0 } }] }
+			]
+		})).isError, false);
+	});
 });

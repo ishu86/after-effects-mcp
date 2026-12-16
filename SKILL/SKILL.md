@@ -85,7 +85,7 @@ For camera, light and material properties, use the dedicated `set_*_options` too
 
 ## Keyframes, spatial paths & layer workflow
 
-- `set_property_value` - sets a static value on any property path without creating keyframes.
+- `set_property_value` - sets a static value on any non-animated property path without creating keyframes (rejects properties that already have keyframes; use `set_keyframe` or `delete_keyframes` for animated properties).
 - `set_keyframes_batch` - writes an entire keyframe timeline on one property (`property` + `keyframes`) or across multiple properties (`tracks: [{ property, spatialLinear?, keyframes }]`) in one call.
 - `set_keyframe_advanced` / `set_keyframes_batch` - supports `inType` / `outType` (`LINEAR`, `BEZIER`, `HOLD`), `inEase` / `outEase` (`{"speed": 0, "influence": 80}` or per-dimension array), `spatialLinear: true` (zeros spatial tangents and disables auto-bezier on `Position` to prevent curved "boomerang" drift between stops), explicit `spatialInTangent` / `spatialOutTangent`, and `roving`.
 - `delete_keyframes` - removes keys by `keyframeIndices`, `time`, `timeRange`, or `all: true`.

@@ -586,19 +586,25 @@ export function generateModifyLayer(params: {
     script += '}\n';
     script += 'layer.timeRemapEnabled = ' + (params.timeRemapEnabled ? 'true' : 'false') + ';\n';
   }
-  if (params.autoOrient !== undefined) {
-    const aoMap: Record<string, string> = {
-      'NONE': 'AutoOrientType.NO_AUTO_ORIENT',
-      'ALONG_PATH': 'AutoOrientType.ALONG_PATH',
-      'CAMERA_OR_POINT_OF_INTEREST': 'AutoOrientType.CAMERA_OR_POINT_OF_INTEREST',
-      'CHARACTERS_TOWARD_CAMERA': 'AutoOrientType.CHARACTERS_TOWARD_CAMERA'
-    };
-    const aoExpr = aoMap[params.autoOrient];
-    if (!aoExpr) {
-      throw new Error('autoOrient must be one of: ' + Object.keys(aoMap).join(', '));
-    }
-    script += 'layer.autoOrient = ' + aoExpr + ';\n';
-  }
+	if (params.autoOrient !== undefined) {
+		// Schema speaks camelCase, old callers speak SCREAMING_SNAKE; accept both instead of faceplanting pre-IPC
+		const aoMap: Record<string, string> = {
+			'off': 'AutoOrientType.NO_AUTO_ORIENT',
+			'alongPath': 'AutoOrientType.ALONG_PATH',
+			'cameraOrPointOfInterest': 'AutoOrientType.CAMERA_OR_POINT_OF_INTEREST',
+			'charactersTowardCamera': 'AutoOrientType.CHARACTERS_TOWARD_CAMERA',
+			'NONE': 'AutoOrientType.NO_AUTO_ORIENT',
+			'NO_AUTO_ORIENT': 'AutoOrientType.NO_AUTO_ORIENT',
+			'ALONG_PATH': 'AutoOrientType.ALONG_PATH',
+			'CAMERA_OR_POINT_OF_INTEREST': 'AutoOrientType.CAMERA_OR_POINT_OF_INTEREST',
+			'CHARACTERS_TOWARD_CAMERA': 'AutoOrientType.CHARACTERS_TOWARD_CAMERA'
+		};
+		const aoExpr = aoMap[params.autoOrient];
+		if (!aoExpr) {
+			throw new Error('autoOrient must be one of: off, alongPath, cameraOrPointOfInterest, charactersTowardCamera');
+		}
+		script += 'layer.autoOrient = ' + aoExpr + ';\n';
+	}
   if (params.label !== undefined) {
     script += 'layer.label = ' + params.label + ';\n';
   }
@@ -880,9 +886,9 @@ export function generateDuplicateLayer(params: {
   script += generateCompAccess(params.compId, params.compName);
   script += generateLayerAccess('comp', params.layerIndex, params.layerName);
 
-  script += 'var copies = [];\n';
-  script += 'var prevRef = layer;\n';
-  script += 'for (var c = 1; c <= ' + count + '; c++) {\n';
+	script += 'var dupRefs = [];\n';
+	script += 'var prevRef = layer;\n';
+	script += 'for (var c = 1; c <= ' + count + '; c++) {\n';
   script += '  var dup = layer.duplicate();\n';
   if (params.placeBelowOriginal) {
     script += '  dup.moveAfter(prevRef);\n';
@@ -928,8 +934,13 @@ export function generateDuplicateLayer(params: {
     script += '    dxf.property("ADBE Opacity").setValue(nOp);\n';
     script += '  }\n';
   }
-  script += '  copies.push({ index: dup.index, name: dup.name, startTime: dup.startTime });\n';
-  script += '}\n';
+	script += '  dupRefs.push(dup);\n';
+	script += '}\n';
+	// Read indices AFTER all duplicates exist, otherwise earlier copies report pre-shift stack slots
+	script += 'var copies = [];\n';
+	script += 'for (var r = 0; r < dupRefs.length; r++) {\n';
+	script += '  copies.push({ index: dupRefs[r].index, name: dupRefs[r].name, startTime: dupRefs[r].startTime });\n';
+	script += '}\n';
 
   script += generateResultObject({
     sourceLayerName: 'layer.name',
@@ -1197,33 +1208,61 @@ export function generateCenterAnchorPoint(params: {
   script += 'if (!xf || !xf.property("ADBE Anchor Point") || !xf.property("ADBE Position")) {\n';
   script += '  throw new Error("Layer has no editable Anchor Point / Position: " + layer.name);\n';
   script += '}\n';
-  script += 'var tEval = ' + tExpr + ';\n';
-  script += 'var rect = layer.sourceRectAtTime(tEval, ' + extExpr + ');\n';
-  script += 'var apProp = xf.property("ADBE Anchor Point");\n';
-  script += 'var posProp = xf.property("ADBE Position");\n';
-  script += 'var oldAp = apProp.valueAtTime(tEval, false);\n';
-  script += 'var newAx = rect.left + rect.width * ' + factors[0] + ';\n';
-  script += 'var newAy = rect.top + rect.height * ' + factors[1] + ';\n';
-  script += 'var dx = newAx - oldAp[0];\n';
-  script += 'var dy = newAy - oldAp[1];\n';
-  script += 'var sc = xf.property("ADBE Scale") ? xf.property("ADBE Scale").valueAtTime(tEval, false) : [100, 100];\n';
-  script += 'var rot = (!layer.threeDLayer && xf.property("ADBE Rotate Z")) ? xf.property("ADBE Rotate Z").valueAtTime(tEval, false) : 0;\n';
-  script += 'var rad = rot * Math.PI / 180;\n';
-  script += 'var sdx = (sc[0] / 100) * dx;\n';
-  script += 'var sdy = (sc[1] / 100) * dy;\n';
-  script += 'var compDx = sdx * Math.cos(rad) - sdy * Math.sin(rad);\n';
-  script += 'var compDy = sdx * Math.sin(rad) + sdy * Math.cos(rad);\n';
-  script += 'var newAp = (oldAp.length > 2) ? [newAx, newAy, oldAp[2]] : [newAx, newAy];\n';
-  script += 'if (apProp.numKeys > 0) { apProp.setValueAtTime(tEval, newAp); } else { apProp.setValue(newAp); }\n';
-  script += 'if (!posProp.dimensionsSeparated) {\n';
-  script += '  var oldPos = posProp.valueAtTime(tEval, false);\n';
-  script += '  var newPos = (oldPos.length > 2) ? [oldPos[0] + compDx, oldPos[1] + compDy, oldPos[2]] : [oldPos[0] + compDx, oldPos[1] + compDy];\n';
-  script += '  if (posProp.numKeys > 0) { posProp.setValueAtTime(tEval, newPos); } else { posProp.setValue(newPos); }\n';
-  script += '} else {\n';
-  script += '  var xp = xf.property("ADBE Position_0"), yp = xf.property("ADBE Position_1");\n';
-  script += '  if (xp) { if (xp.numKeys > 0) xp.setValueAtTime(tEval, xp.valueAtTime(tEval, false) + compDx); else xp.setValue(xp.value + compDx); }\n';
-  script += '  if (yp) { if (yp.numKeys > 0) yp.setValueAtTime(tEval, yp.valueAtTime(tEval, false) + compDy); else yp.setValue(yp.value + compDy); }\n';
-  script += '}\n';
+	script += 'if (layer.threeDLayer && typeof AutoOrientType !== "undefined" && layer.autoOrient && layer.autoOrient !== AutoOrientType.NO_AUTO_ORIENT) {\n';
+	script += '  throw new Error("Disable autoOrient on 3D layer before centering anchor point: " + layer.name);\n';
+	script += '}\n';
+	// AE 3D transform applies Scale -> Rz -> Ry -> Rx -> Orientation(Rz -> Ry -> Rx)
+	script += 'function __rotXYZ(v, axDeg, ayDeg, azDeg) {\n';
+	script += '  var k = Math.PI / 180;\n';
+	script += '  var rx = axDeg * k, ry = ayDeg * k, rz = azDeg * k;\n';
+	script += '  var cz = Math.cos(rz), sz = Math.sin(rz);\n';
+	script += '  var x1 = v[0] * cz - v[1] * sz;\n';
+	script += '  var y1 = v[0] * sz + v[1] * cz;\n';
+	script += '  var z1 = v[2];\n';
+	script += '  var cy = Math.cos(ry), sy = Math.sin(ry);\n';
+	script += '  var x2 = x1 * cy + z1 * sy;\n';
+	script += '  var y2 = y1;\n';
+	script += '  var z2 = -x1 * sy + z1 * cy;\n';
+	script += '  var cx = Math.cos(rx), sx = Math.sin(rx);\n';
+	script += '  return [x2, y2 * cx - z2 * sx, y2 * sx + z2 * cx];\n';
+	script += '}\n';
+	script += 'var tEval = ' + tExpr + ';\n';
+	script += 'var rect = layer.sourceRectAtTime(tEval, ' + extExpr + ');\n';
+	script += 'var apProp = xf.property("ADBE Anchor Point");\n';
+	script += 'var posProp = xf.property("ADBE Position");\n';
+	script += 'var oldAp = apProp.valueAtTime(tEval, false);\n';
+	script += 'var newAx = rect.left + rect.width * ' + factors[0] + ';\n';
+	script += 'var newAy = rect.top + rect.height * ' + factors[1] + ';\n';
+	script += 'var dx = newAx - oldAp[0];\n';
+	script += 'var dy = newAy - oldAp[1];\n';
+	script += 'var sc = xf.property("ADBE Scale") ? xf.property("ADBE Scale").valueAtTime(tEval, false) : [100, 100, 100];\n';
+	script += 'var sdx = (sc[0] / 100) * dx;\n';
+	script += 'var sdy = (sc[1] / 100) * dy;\n';
+	script += 'var deltaVec;\n';
+	script += 'if (layer.threeDLayer) {\n';
+	script += '  var rxDeg = xf.property("ADBE Rotate X") ? xf.property("ADBE Rotate X").valueAtTime(tEval, false) : 0;\n';
+	script += '  var ryDeg = xf.property("ADBE Rotate Y") ? xf.property("ADBE Rotate Y").valueAtTime(tEval, false) : 0;\n';
+	script += '  var rzDeg = xf.property("ADBE Rotate Z") ? xf.property("ADBE Rotate Z").valueAtTime(tEval, false) : 0;\n';
+	script += '  var ori = xf.property("ADBE Orientation") ? xf.property("ADBE Orientation").valueAtTime(tEval, false) : [0, 0, 0];\n';
+	script += '  deltaVec = __rotXYZ([sdx, sdy, 0], rxDeg, ryDeg, rzDeg);\n';
+	script += '  deltaVec = __rotXYZ(deltaVec, ori[0] || 0, ori[1] || 0, ori[2] || 0);\n';
+	script += '} else {\n';
+	script += '  var rot2d = xf.property("ADBE Rotate Z") ? xf.property("ADBE Rotate Z").valueAtTime(tEval, false) : 0;\n';
+	script += '  deltaVec = __rotXYZ([sdx, sdy, 0], 0, 0, rot2d);\n';
+	script += '}\n';
+	script += 'var compDx = deltaVec[0], compDy = deltaVec[1], compDz = deltaVec[2];\n';
+	script += 'var newAp = (oldAp.length > 2) ? [newAx, newAy, oldAp[2]] : [newAx, newAy];\n';
+	script += 'if (apProp.numKeys > 0) { apProp.setValueAtTime(tEval, newAp); } else { apProp.setValue(newAp); }\n';
+	script += 'if (!posProp.dimensionsSeparated) {\n';
+	script += '  var oldPos = posProp.valueAtTime(tEval, false);\n';
+	script += '  var newPos = (layer.threeDLayer || oldPos.length > 2) ? [oldPos[0] + compDx, oldPos[1] + compDy, (oldPos[2] || 0) + compDz] : [oldPos[0] + compDx, oldPos[1] + compDy];\n';
+	script += '  if (posProp.numKeys > 0) { posProp.setValueAtTime(tEval, newPos); } else { posProp.setValue(newPos); }\n';
+	script += '} else {\n';
+	script += '  var xp = xf.property("ADBE Position_0"), yp = xf.property("ADBE Position_1"), zp = xf.property("ADBE Position_2");\n';
+	script += '  if (xp) { if (xp.numKeys > 0) xp.setValueAtTime(tEval, xp.valueAtTime(tEval, false) + compDx); else xp.setValue(xp.value + compDx); }\n';
+	script += '  if (yp) { if (yp.numKeys > 0) yp.setValueAtTime(tEval, yp.valueAtTime(tEval, false) + compDy); else yp.setValue(yp.value + compDy); }\n';
+	script += '  if (layer.threeDLayer && zp) { if (zp.numKeys > 0) zp.setValueAtTime(tEval, zp.valueAtTime(tEval, false) + compDz); else zp.setValue(zp.value + compDz); }\n';
+	script += '}\n';
 
   script += generateResultObject({
     layerName: 'layer.name',

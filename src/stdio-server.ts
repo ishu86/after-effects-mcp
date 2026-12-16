@@ -2178,7 +2178,15 @@ const TOOLS: Array<Tool & { generator: (params: any) => string }> = [
         strokeWidth: { type: 'number', minimum: 0 },
         applyStroke: { type: 'boolean' },
         strokeOverFill: { type: 'boolean' },
-        justification: { type: 'string', enum: ['LEFT', 'CENTER', 'RIGHT', 'FULL_LEFT', 'FULL_CENTER', 'FULL_RIGHT', 'FULL'] },
+        justification: {
+          type: 'string',
+          enum: [
+            'LEFT', 'CENTER', 'RIGHT',
+            'FULL_LEFT', 'FULL_CENTER', 'FULL_RIGHT', 'FULL',
+            'FULL_JUSTIFY_LASTLINE_LEFT', 'FULL_JUSTIFY_LASTLINE_CENTER',
+            'FULL_JUSTIFY_LASTLINE_RIGHT', 'FULL_JUSTIFY_LASTLINE_FULL'
+          ]
+        },
         tracking: { type: 'number' },
         leading: { type: 'number' },
         baselineShift: { type: 'number' },
@@ -2286,7 +2294,7 @@ const TOOLS: Array<Tool & { generator: (params: any) => string }> = [
   },
   {
     name: 'batch_commands',
-    description: 'Execute up to 200 AE-MCP tool operations atomically in a single IPC round-trip and single After Effects Undo Group. Ideal for building multi-layer scenes in one call.',
+    description: 'Execute up to 200 AE-MCP tool operations in order in a single IPC round-trip and single After Effects Undo Group. Failed steps do not roll back earlier edits. Check the returned results before retrying.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2508,9 +2516,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     // Generate the script only after input validation.
     const script = tool.generator(params);
     const undoGroup = resolveCommandUndoGroup(name, params as Record<string, any>);
+    let timeoutMs: number | undefined;
+    if (name === 'render_contact_sheet') {
+      const p = params as Record<string, any>;
+      const nFrames = Array.isArray(p.times)
+        ? p.times.length
+        : Math.max(2, Math.min(24, Math.round(typeof p.count === 'number' ? p.count : 6)));
+      timeoutMs = Math.max(60000, nFrames * 16000 + 15000);
+    }
 
     // Execute in After Effects
-    const result = await communicator.executeScript(script, { undoGroup });
+    const result = await communicator.executeScript(script, { undoGroup, timeoutMs });
 
     // Host-side multimodal stitching & audio DSP post-processing
     if (name === 'render_contact_sheet' && result.success && result.data && Array.isArray((result.data as any).frames)) {

@@ -44,29 +44,37 @@ export function decodeWavBuffer(buf: Buffer): DecodedMonoAudio {
   let bitsPerSample = 0;
   let dataChunk: Buffer | null = null;
 
-  let offset = 12;
-  while (offset + 8 <= buf.length) {
-    const id = buf.toString('ascii', offset, offset + 4);
-    const size = buf.readUInt32LE(offset + 4);
-    const bodyStart = offset + 8;
-    const bodyEnd = Math.min(buf.length, bodyStart + size);
+	let offset = 12;
+	while (offset + 8 <= buf.length) {
+		const id = buf.toString('ascii', offset, offset + 4);
+		const size = buf.readUInt32LE(offset + 4);
+		const bodyStart = offset + 8;
 
-    if (id === 'fmt ' && size >= 16) {
-      audioFormat = buf.readUInt16LE(bodyStart);
-      channels = buf.readUInt16LE(bodyStart + 2);
-      sampleRate = buf.readUInt32LE(bodyStart + 4);
-      bitsPerSample = buf.readUInt16LE(bodyStart + 14);
-      // WAVE_FORMAT_EXTENSIBLE (0xFFFE) stores actual subFormat code at byte 24 of fmt body
-      if (audioFormat === 0xfffe && size >= 26) {
-        audioFormat = buf.readUInt16LE(bodyStart + 24);
-      }
-    } else if (id === 'data') {
-      dataChunk = buf.subarray(bodyStart, bodyEnd);
-      break;
-    }
+		if (id === 'data') {
+			const bodyEnd = Math.min(buf.length, bodyStart + size);
+			dataChunk = buf.subarray(bodyStart, bodyEnd);
+			break;
+		}
+		if (bodyStart + size > buf.length) {
+			throw new Error(`Truncated or corrupt WAV chunk "${id}" (${size} bytes)`);
+		}
+		if (id === 'fmt ' && size >= 16) {
+			audioFormat = buf.readUInt16LE(bodyStart);
+			channels = buf.readUInt16LE(bodyStart + 2);
+			sampleRate = buf.readUInt32LE(bodyStart + 4);
+			bitsPerSample = buf.readUInt16LE(bodyStart + 14);
+			if (audioFormat === 0xfffe && size >= 26) {
+				audioFormat = buf.readUInt16LE(bodyStart + 24);
+			}
+		}
 
-    offset = bodyStart + ((size + 1) & ~1);
-  }
+		// JS bitwise & ~1 turns uint32 >= 0x80000000 negative and softlocks the loop like a bad bhop script
+		const next = bodyStart + size + (size % 2);
+		if (next <= offset) {
+			throw new Error('Invalid WAV chunk size');
+		}
+		offset = next;
+	}
 
   if (!dataChunk || channels < 1 || sampleRate <= 0) {
     throw new Error('WAV file missing valid fmt or data chunk');
@@ -177,23 +185,26 @@ export function analyzeDecodedAudio(
   peaks: Array<{ compTime: number; sourceTime: number; strength: number; rms: number }>;
   rmsEnvelope: Array<{ compTime: number; rms: number }>;
 } {
-  const stretchFactor = (mapping.stretch && mapping.stretch > 0) ? (mapping.stretch / 100) : 1;
-  const layerStart = mapping.layerStartTime || 0;
-  const minCompTime = Math.max(
-    mapping.inPoint !== undefined ? mapping.inPoint : 0,
-    options.startTime !== undefined ? options.startTime : -Infinity
-  );
-  const defaultMaxComp = mapping.outPoint !== null && mapping.outPoint !== undefined
-    ? mapping.outPoint
-    : layerStart + decoded.durationSec * stretchFactor;
-  const maxCompTime = options.endTime !== undefined
-    ? Math.min(defaultMaxComp, options.endTime)
-    : defaultMaxComp;
+	const rawStretch = mapping.stretch !== undefined ? mapping.stretch : 100;
+	if (!Number.isFinite(rawStretch) || rawStretch === 0) {
+		throw new Error('Audio layer stretch must be a non-zero finite percentage');
+	}
+	const stretchFactor = rawStretch / 100; // negative stretch = time-reversed layer in AE, keep the sign
+	const layerStart = mapping.layerStartTime || 0;
+	const naturalA = layerStart;
+	const naturalB = layerStart + decoded.durationSec * stretchFactor;
+	const clipMin = (mapping.inPoint !== undefined && mapping.outPoint !== null && mapping.outPoint !== undefined)
+		? Math.min(mapping.inPoint, mapping.outPoint)
+		: (mapping.inPoint !== undefined ? Math.min(mapping.inPoint, Math.max(naturalA, naturalB)) : Math.min(naturalA, naturalB));
+	const clipMax = (mapping.inPoint !== undefined && mapping.outPoint !== null && mapping.outPoint !== undefined)
+		? Math.max(mapping.inPoint, mapping.outPoint)
+		: (mapping.outPoint !== null && mapping.outPoint !== undefined ? mapping.outPoint : Math.max(naturalA, naturalB));
+	const minCompTime = options.startTime !== undefined ? Math.max(clipMin, options.startTime) : clipMin;
+	const maxCompTime = options.endTime !== undefined ? Math.min(clipMax, options.endTime) : clipMax;
 
-  const hopSec = 0.01; // 10ms hop (100Hz envelope)
-  const winSec = 0.025; // 25ms RMS window
-  const hopSamples = Math.max(1, Math.round(decoded.sampleRate * hopSec));
-  const winSamples = Math.max(hopSamples, Math.round(decoded.sampleRate * winSec));
+	const hopSamples = Math.max(1, Math.round(decoded.sampleRate * 0.01));
+	const hopSec = hopSamples / decoded.sampleRate; // exact hop duration so 22050Hz doesn't desync over 5 minutes
+	const winSamples = Math.max(hopSamples, Math.round(decoded.sampleRate * 0.025));
 
   // One-pole low-pass filter (~180Hz) to emphasize kick/bass transients alongside broadband transients
   const rc = 1 / (2 * Math.PI * 180);
@@ -255,11 +266,10 @@ export function analyzeDecodedAudio(
     }
   }
 
-  // Adaptive local threshold peak-picking
-  const sensitivity = options.sensitivity !== undefined ? options.sensitivity : 1.4;
-  const minDistFrames = Math.max(2, Math.round((options.minPeakDistanceSec ?? 0.18) / hopSec));
-  const maxPeaks = Math.max(1, Math.min(500, options.maxPeaks ?? 40));
-  const localHalfWin = 40; // +/- 0.40s
+	const sensitivity = options.sensitivity !== undefined ? options.sensitivity : 1.4;
+	const minDistFrames = Math.max(2, Math.round((options.minPeakDistanceSec ?? 0.18) / hopSec));
+	const maxPeaks = Math.max(1, Math.min(500, options.maxPeaks ?? 40));
+	const localHalfWin = Math.max(4, Math.round(0.4 / hopSec));
 
   const rawCandidates: Array<{ frame: number; sourceTime: number; compTime: number; score: number; rms: number }> = [];
   for (let f = 1; f < numFrames - 1; f++) {
@@ -310,22 +320,22 @@ export function analyzeDecodedAudio(
     rms: Math.round(p.rms * 10000) / 10000
   }));
 
-  // Compact RMS envelope (~120 buckets across the analyzed window)
-  const envPoints: Array<{ compTime: number; rms: number }> = [];
-  const step = Math.max(1, Math.ceil(numFrames / 120));
-  for (let f = 0; f < numFrames; f += step) {
-    const st = f * hopSec;
-    const ct = layerStart + st * stretchFactor;
-    if (ct < minCompTime - 1e-4 || ct > maxCompTime + 1e-4) continue;
-    let maxR = 0;
-    for (let k = f; k < Math.min(numFrames, f + step); k++) {
-      if (rmsFull[k] > maxR) maxR = rmsFull[k];
-    }
-    envPoints.push({
-      compTime: Math.round(ct * 1000) / 1000,
-      rms: Math.round(maxR * 10000) / 10000
-    });
-  }
+	const envPoints: Array<{ compTime: number; rms: number }> = [];
+	const step = Math.max(1, Math.ceil(numFrames / 120));
+	for (let f = 0; f < numFrames; f += step) {
+		const st = f * hopSec;
+		const ct = layerStart + st * stretchFactor;
+		if (ct < minCompTime - 1e-4 || ct > maxCompTime + 1e-4) continue;
+		let maxR = 0;
+		for (let k = f; k < Math.min(numFrames, f + step); k++) {
+			if (rmsFull[k] > maxR) maxR = rmsFull[k];
+		}
+		envPoints.push({
+			compTime: Math.round(ct * 1000) / 1000,
+			rms: Math.round(maxR * 10000) / 10000
+		});
+	}
+	envPoints.sort((a, b) => a.compTime - b.compTime);
 
   return {
     audioPath: mapping.audioPath,
