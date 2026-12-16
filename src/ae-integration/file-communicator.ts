@@ -8,7 +8,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { Logger, MCPResponse, PendingCommand, CommandFile, ResponseFile } from '../types/mcpTypes.js';
+import { Logger, MCPResponse, PendingCommand, CommandFile, ResponseFile, ExecuteScriptOptions } from '../types/mcpTypes.js';
 
 // Default logger if none provided
 const defaultLogger: Logger = {
@@ -26,6 +26,8 @@ export class FileCommunicator {
   private logger: Logger;
   private commandTimeout: number;
   private pollRate: number;
+  private interCommandDelayMs: number = 60;
+  private executionQueue: Promise<void> = Promise.resolve();
   private isConnected: boolean = false;
 
   constructor(options: {
@@ -98,39 +100,59 @@ export class FileCommunicator {
   }
 
   /**
-   * Execute a script in After Effects and return the result
+   * Execute a script in After Effects and return the result.
+   * Serializes concurrent tool calls with a short breathing delay so After Effects'
+   * Win32 message loop can process user input between consecutive commands.
    */
-  async executeScript(script: string): Promise<MCPResponse> {
+  async executeScript(script: string, options?: ExecuteScriptOptions): Promise<MCPResponse> {
     if (!this.isConnected) {
       await this.connect();
     }
 
+    const run = this.executionQueue.then(() => this.executeSingleScript(script, options));
+    this.executionQueue = run.then(
+      () => new Promise(resolve => setTimeout(resolve, this.interCommandDelayMs)),
+      () => new Promise(resolve => setTimeout(resolve, this.interCommandDelayMs))
+    );
+    return run;
+  }
+
+  /**
+   * Write a single command file atomically and wait for its response.
+   */
+  private executeSingleScript(script: string, options?: ExecuteScriptOptions): Promise<MCPResponse> {
     const commandId = this.generateCommandId();
     const commandFile: CommandFile = {
       id: commandId,
       script: script,
-      timestamp: Date.now()
+      timestamp: Date.now(),
+      ...(options?.undoGroup !== undefined ? { undoGroup: options.undoGroup } : {})
     };
 
     const commandPath = path.join(
       this.commandsFolder,
       `${this.clientPrefix}_${commandId}.json`
     );
+    const tmpPath = `${commandPath}.tmp`;
 
-    return new Promise<MCPResponse>((resolve, reject) => {
-      // Set up timeout
-      const timeout = setTimeout(() => {
-        this.pendingCommands.delete(commandId);
-        this.cleanupCommandFile(commandPath);
+		const effectiveTimeout = (options?.timeoutMs && options.timeoutMs > 0)
+			? options.timeoutMs
+			: this.commandTimeout;
 
-        this.logger.error('Command timeout', { commandId });
-        reject(new Error(
-          `Command timeout after ${this.commandTimeout}ms. ` +
-          'Make sure After Effects is running and the AE-MCP extension is installed. ' +
-          'It starts with After Effects; if you just installed it, restart After Effects. ' +
-          'Window > Extensions > AE-MCP shows the listener status.'
-        ));
-      }, this.commandTimeout);
+		return new Promise<MCPResponse>((resolve, reject) => {
+			// Set up timeout
+			const timeout = setTimeout(() => {
+				this.pendingCommands.delete(commandId);
+				this.cleanupCommandFile(commandPath);
+
+				this.logger.error('Command timeout', { commandId });
+				reject(new Error(
+					`Command timeout after ${effectiveTimeout}ms. ` +
+					'Make sure After Effects is running and the AE-MCP extension is installed. ' +
+					'It starts with After Effects; if you just installed it, restart After Effects. ' +
+					'Window > Extensions > AE-MCP shows the listener status.'
+				));
+			}, effectiveTimeout);
 
       // Store pending command
       this.pendingCommands.set(commandId, {
@@ -140,11 +162,13 @@ export class FileCommunicator {
         createdAt: Date.now()
       });
 
-      // Write command file
+      // Write command file atomically so CEP's watcher never reads a partial file
       try {
-        fs.writeFileSync(commandPath, JSON.stringify(commandFile, null, 2), 'utf8');
+        fs.writeFileSync(tmpPath, JSON.stringify(commandFile, null, 2), 'utf8');
+        fs.renameSync(tmpPath, commandPath);
         this.logger.debug('Command written', { commandId, path: commandPath });
       } catch (error) {
+        this.cleanupCommandFile(commandPath);
         this.pendingCommands.delete(commandId);
         clearTimeout(timeout);
         this.logger.error('Failed to write command', { commandId, error });
@@ -290,16 +314,18 @@ export class FileCommunicator {
   }
 
   /**
-   * Clean up a command file
+   * Clean up a command file and any lingering atomic write temp file
    */
   private cleanupCommandFile(filePath: string): void {
-    try {
-      if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
-        this.logger.debug('Cleaned up command file', { path: filePath });
+    for (const candidate of [filePath, `${filePath}.tmp`]) {
+      try {
+        if (fs.existsSync(candidate)) {
+          fs.unlinkSync(candidate);
+          this.logger.debug('Cleaned up command file', { path: candidate });
+        }
+      } catch (error) {
+        this.logger.warn('Failed to cleanup command file', { path: candidate, error });
       }
-    } catch (error) {
-      this.logger.warn('Failed to cleanup command file', { path: filePath, error });
     }
   }
 

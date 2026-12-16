@@ -29,6 +29,7 @@ function createHarness(options: { files?: string[]; fileSystem?: 'missing' | 'th
   const listeners: Record<string, (event?: unknown) => void> = {};
   const published: Array<Record<string, unknown>> = [];
   const scheduled: Array<{ tick: () => void; interval: number }> = [];
+  const unlinked: string[] = [];
   let files = options.files ?? [];
 
   const csInterface = {
@@ -48,6 +49,9 @@ function createHarness(options: { files?: string[]; fileSystem?: 'missing' | 'th
       assert.equal(folder, FOLDER);
       if (options.fileSystem === 'throws') throw new Error('EACCES');
       return files;
+    },
+    unlinkSync(targetPath: string) {
+      unlinked.push(targetPath);
     }
   };
 
@@ -78,6 +82,7 @@ function createHarness(options: { files?: string[]; fileSystem?: 'missing' | 'th
     listeners,
     published,
     scheduled,
+    unlinked,
     setFiles: (next: string[]) => { files = next; },
     replyToLastHostCall,
     startRunning,
@@ -122,6 +127,23 @@ describe('CEP background bridge', () => {
     harness.setFiles(['client_1_cmd_1.json.processed']);
     harness.bridge.tick();
     assert.equal(harness.processCommandCalls(), 1);
+  });
+
+  it('quarantines and unlinks stuck .json files after 3 empty replies to prevent infinite evalScript loops', () => {
+    const harness = createHarness({ files: ['stuck_cmd.json'] });
+    harness.startRunning();
+
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      harness.bridge.tick();
+      assert.equal(harness.processCommandCalls(), attempt);
+      harness.replyToLastHostCall({ processed: 0, hasMore: false });
+    }
+
+    assert.deepEqual(harness.unlinked, [`${FOLDER}/stuck_cmd.json`]);
+
+    // Even if unlink failed on disk and the filename persists, subsequent ticks skip AE completely
+    for (let i = 0; i < 10; i++) harness.bridge.tick();
+    assert.equal(harness.processCommandCalls(), 3);
   });
 
   it('reports a broken host reply and keeps listening', () => {

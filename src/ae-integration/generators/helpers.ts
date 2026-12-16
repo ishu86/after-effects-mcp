@@ -294,40 +294,46 @@ export function generateForLoop(
  * Validate that a value can be used as a keyframe value
  */
 export function formatKeyframeValue(
-  value: number | number[] | string | { x: number; y: number; z?: number }
+	value: number | boolean | number[] | string | { x: number; y: number; z?: number } | { r: number; g: number; b: number; a?: number }
 ): string {
-  // Defensive: some MCP bridges still stringify values even when the schema
-  // declares a type, so "[780,780]" or "780" can arrive as strings. Recover them.
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    const looksLikeArray = /^\[[\s\d.,eE+-]*\]$/.test(trimmed);
-    const looksLikeNumber = /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(trimmed);
-    const looksLikeObject = /^\{[\s\S]*\}$/.test(trimmed);
-    if (looksLikeArray || looksLikeNumber || looksLikeObject) {
-      try {
-        value = JSON.parse(trimmed);
-      } catch (e) {
-        // keep as string
-      }
-    }
-  }
-  if (typeof value === 'number') {
-    return String(value);
-  }
-  if (Array.isArray(value)) {
-    return arrayToES3(value);
-  }
-  if (value !== null && typeof value === 'object') {
-    const v = value as { x?: unknown; y?: unknown; z?: unknown };
-    if (typeof v.x === 'number' && typeof v.y === 'number') {
-      return positionToES3(value as { x: number; y: number; z?: number });
-    }
-    throw new Error('Invalid keyframe value: object must have numeric x and y');
-  }
-  if (typeof value === 'string') {
-    return '"' + escapeString(value) + '"';
-  }
-  throw new Error('Invalid keyframe value type');
+	// Defensive: some MCP bridges still stringify values even when the schema
+	// declares a type, so "[780,780]" or "780" can arrive as strings. Recover them.
+	if (typeof value === 'string') {
+		const trimmed = value.trim();
+		const looksLikeArray = /^\[[\s\d.,eE+-]*\]$/.test(trimmed);
+		const looksLikeNumber = /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(trimmed);
+		const looksLikeObject = /^\{[\s\S]*\}$/.test(trimmed);
+		if (looksLikeArray || looksLikeNumber || looksLikeObject) {
+			try {
+				value = JSON.parse(trimmed);
+			} catch (e) {
+				// keep as string
+			}
+		}
+	}
+	if (typeof value === 'boolean') {
+		return value ? '1' : '0';
+	}
+	if (typeof value === 'number') {
+		return String(value);
+	}
+	if (Array.isArray(value)) {
+		return arrayToES3(value);
+	}
+	if (value !== null && typeof value === 'object') {
+		const v = value as Record<string, unknown>;
+		if (typeof v.x === 'number' && typeof v.y === 'number') {
+			return positionToES3(value as { x: number; y: number; z?: number });
+		}
+		if (typeof v.r === 'number' && typeof v.g === 'number' && typeof v.b === 'number') {
+			return colorToES3(value as { r: number; g: number; b: number; a?: number });
+		}
+		throw new Error('Invalid keyframe value: object must have numeric {x, y} or {r, g, b}');
+	}
+	if (typeof value === 'string') {
+		return '"' + escapeString(value) + '"';
+	}
+	throw new Error('Invalid keyframe value type');
 }
 
 /**
@@ -364,16 +370,20 @@ export function generateBlendMode(mode: string): string {
  * Generate ES3 code for text justification
  */
 export function generateJustification(just: string): string {
-  const justMap: Record<string, string> = {
-    'LEFT': 'ParagraphJustification.LEFT_JUSTIFY',
-    'CENTER': 'ParagraphJustification.CENTER_JUSTIFY',
-    'RIGHT': 'ParagraphJustification.RIGHT_JUSTIFY',
-    'FULL_JUSTIFY_LASTLINE_LEFT': 'ParagraphJustification.FULL_JUSTIFY_LASTLINE_LEFT',
-    'FULL_JUSTIFY_LASTLINE_CENTER': 'ParagraphJustification.FULL_JUSTIFY_LASTLINE_CENTER',
-    'FULL_JUSTIFY_LASTLINE_RIGHT': 'ParagraphJustification.FULL_JUSTIFY_LASTLINE_RIGHT',
-    'FULL_JUSTIFY_LASTLINE_FULL': 'ParagraphJustification.FULL_JUSTIFY_LASTLINE_FULL'
-  };
-  return justMap[just] || 'ParagraphJustification.LEFT_JUSTIFY';
+	const justMap: Record<string, string> = {
+		'LEFT': 'ParagraphJustification.LEFT_JUSTIFY',
+		'CENTER': 'ParagraphJustification.CENTER_JUSTIFY',
+		'RIGHT': 'ParagraphJustification.RIGHT_JUSTIFY',
+		'FULL_LEFT': 'ParagraphJustification.FULL_JUSTIFY_LASTLINE_LEFT',
+		'FULL_CENTER': 'ParagraphJustification.FULL_JUSTIFY_LASTLINE_CENTER',
+		'FULL_RIGHT': 'ParagraphJustification.FULL_JUSTIFY_LASTLINE_RIGHT',
+		'FULL': 'ParagraphJustification.FULL_JUSTIFY_LASTLINE_FULL',
+		'FULL_JUSTIFY_LASTLINE_LEFT': 'ParagraphJustification.FULL_JUSTIFY_LASTLINE_LEFT',
+		'FULL_JUSTIFY_LASTLINE_CENTER': 'ParagraphJustification.FULL_JUSTIFY_LASTLINE_CENTER',
+		'FULL_JUSTIFY_LASTLINE_RIGHT': 'ParagraphJustification.FULL_JUSTIFY_LASTLINE_RIGHT',
+		'FULL_JUSTIFY_LASTLINE_FULL': 'ParagraphJustification.FULL_JUSTIFY_LASTLINE_FULL'
+	};
+	return justMap[just] || 'ParagraphJustification.LEFT_JUSTIFY';
 }
 
 /**

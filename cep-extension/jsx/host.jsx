@@ -5,16 +5,21 @@
  * IMPORTANT: This file MUST be ES3 compatible!
  */
 
-var AEMCP = typeof AEMCP !== "undefined" ? AEMCP : {
+// Global state (preserve live folder/running state across script reloads)
+var AEMCP = (typeof AEMCP !== "undefined" && AEMCP) ? AEMCP : {
   commandsFolder: null,
   processedCommands: {},
+  processedCount: 0,
+  pollInterval: 100, // ms
   isRunning: false,
+  clientPrefixes: {},
   commandInProgress: false
 };
 
 function getCommandsFolder() {
   if (!AEMCP.commandsFolder) {
-    AEMCP.commandsFolder = new Folder(Folder.myDocuments.fsName + "/ae-mcp-commands");
+    var documentsPath = Folder.myDocuments.fsName;
+    AEMCP.commandsFolder = new Folder(documentsPath + "/ae-mcp-commands");
   }
   if (!AEMCP.commandsFolder.exists) {
     AEMCP.commandsFolder.create();
@@ -22,36 +27,92 @@ function getCommandsFolder() {
   return AEMCP.commandsFolder;
 }
 
+function getHostProjectLabel() {
+  try {
+    if (typeof app !== "undefined" && app && app.project && app.project.file) {
+      return app.project.file.name;
+    }
+  } catch (eProj) {}
+  return "Untitled";
+}
+
+function getHostVersionLabel() {
+  try {
+    if (typeof app !== "undefined" && app && app.version) {
+      return app.version;
+    }
+  } catch (eVer) {}
+  return "Unknown";
+}
+
 /**
  * Initialize the MCP bridge
  */
 function initMCP() {
   var folder = getCommandsFolder();
+
+  // Self-heal off-screen floating panel coordinates if dragged past display bounds
+  if (typeof app !== "undefined" && app && app.preferences && typeof PREFType !== "undefined") {
+    try {
+      var prefSec = "CEP_com.aemcp.panel";
+      var prefType = PREFType.PREF_Type_MACHINE_SPECIFIC;
+      if (app.preferences.havePref(prefSec, "PlugPlugWindowGeometry.x", prefType)) {
+        var gx = parseFloat(app.preferences.getPrefAsString(prefSec, "PlugPlugWindowGeometry.x", prefType));
+        var gy = parseFloat(app.preferences.getPrefAsString(prefSec, "PlugPlugWindowGeometry.y", prefType));
+        if (isNaN(gx) || isNaN(gy) || gx < -3840 || gy < -2160 || gx > 7680 || gy > 4320) {
+          app.preferences.savePrefAsString(prefSec, "PlugPlugWindowGeometry.x", "300.000000", prefType);
+          app.preferences.savePrefAsString(prefSec, "PlugPlugWindowGeometry.y", "200.000000", prefType);
+          app.preferences.saveToDisk();
+        }
+      }
+    } catch (ePref) {}
+  }
+
   AEMCP.isRunning = true;
-  return JSON.stringify({ success: true, folder: folder.fsName });
+  return JSON.stringify({
+    success: true,
+    folder: folder.fsName,
+    aeVersion: getHostVersionLabel(),
+    project: getHostProjectLabel()
+  });
 }
 
 /**
- * Process pending commands
- * Called by the background listener when command files are waiting
+ * Return true only for pending .json command files (excluding .response/.processed/.tmp).
+ */
+function isCommandJsonFile(file) {
+  if (!file || typeof file.open !== "function") return false;
+  var name = file.name;
+  if (!name || name.length <= 5) return false;
+  var lower = name.toLowerCase();
+  return lower.substring(lower.length - 5) === ".json";
+}
+
+/**
+ * Process at most one pending command per call so After Effects' Win32 message loop
+ * can handle user mouse and keyboard input between commands.
  */
 function processCommands() {
   if (!AEMCP.commandsFolder || !AEMCP.commandsFolder.exists) {
-    return JSON.stringify({ processed: 0 });
+    return JSON.stringify({ processed: 0, hasMore: false });
   }
 
-  var files = AEMCP.commandsFolder.getFiles("*.json");
+  var files = AEMCP.commandsFolder.getFiles();
   var processed = 0;
+  var hasMore = false;
 
   for (var i = 0; i < files.length; i++) {
     var file = files[i];
 
-    // Skip response files and processed files
-    if (file.name.indexOf(".response") !== -1) continue;
-    if (file.name.indexOf(".processed") !== -1) continue;
+    if (!isCommandJsonFile(file)) continue;
 
     // Skip already processed commands
     if (AEMCP.processedCommands[file.name]) continue;
+
+    if (processed >= 1) {
+      hasMore = true;
+      break;
+    }
 
     try {
       processed += processCommandFile(file);
@@ -61,7 +122,12 @@ function processCommands() {
     }
   }
 
-  return JSON.stringify({ processed: processed });
+  return JSON.stringify({
+    processed: processed,
+    hasMore: hasMore,
+    aeVersion: getHostVersionLabel(),
+    project: getHostProjectLabel()
+  });
 }
 
 /**
@@ -90,8 +156,9 @@ function processCommandFile(file) {
     return 1;
   }
 
-  // Reentrancy guard: the background listener calls processCommands()
-  // through an async evalScript() call. ExtendScript itself is single-threaded so true overlap is
+  // Reentrancy guard: the CEP panel polls processCommands() every 100ms
+  // via an async evalScript() call, without waiting for the previous poll
+  // to finish. ExtendScript itself is single-threaded so true overlap is
   // rare, but if a previous command is still inside a blocking dialog
   // (see below) when a poll fires, we must not open a second, nested
   // undo group on top of one that hasn't closed yet - that is exactly
@@ -104,7 +171,11 @@ function processCommandFile(file) {
   try {
     var result;
     try {
-      result = runCommandScript(command.script, "AE-MCP: " + command.id);
+      var useUndo = (command.undoGroup === false || command.undoGroup === null) ? false : true;
+      var undoLabel = (typeof command.undoGroup === "string" && command.undoGroup.length > 0)
+        ? command.undoGroup
+        : ("AE-MCP: " + command.id);
+      result = runCommandScript(command.script, undoLabel, useUndo);
     } catch (e) {
       writeErrorResponse(file, e.toString());
       markAsProcessed(file);
@@ -128,22 +199,86 @@ function evaluateCommandScript(script) {
 }
 
 /**
- * Close each successfully opened scope once, including on execution errors.
- * Dialog cleanup must still run if closing the undo group throws.
+ * Detect commands that must never be wrapped in app.beginUndoGroup() because
+ * they manage their own undo group, reset/flush AE's project undo history,
+ * or yield inside saveFrameToPng().
  */
-function runCommandScript(script, undoName) {
+function shouldSkipUndoGroup(script, useUndoGroup) {
+  if (useUndoGroup === false || useUndoGroup === null) {
+    return true;
+  }
+  if (typeof script !== "string") {
+    return false;
+  }
+  if (
+    script.indexOf("beginUndoGroup(") !== -1 ||
+    script.indexOf("endUndoGroup(") !== -1 ||
+    script.indexOf("app.newProject(") !== -1 ||
+    script.indexOf("app.open(") !== -1 ||
+    script.indexOf("app.project.close(") !== -1 ||
+    script.indexOf("app.project.save(") !== -1 ||
+    script.indexOf(".reduceProject(") !== -1 ||
+    script.indexOf(".saveFrameToPng(") !== -1 ||
+    script.indexOf("rq.render(") !== -1 ||
+    script.indexOf("renderQueue.render(") !== -1 ||
+    script.indexOf(".queueInAME(") !== -1
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Close each successfully opened scope once, including on execution errors.
+ * Prevents nested beginUndoGroup calls and avoids calling endUndoGroup() if
+ * the evaluated script closed or replaced app.project mid-execution.
+ */
+function runCommandScript(script, undoName, useUndoGroup) {
   var dialogsSuppressed = false;
   var undoGroupStarted = false;
+  var wantUndo = !shouldSkipUndoGroup(script, useUndoGroup);
+  var hadProjectBefore = false;
+  var projectBefore = null;
+  var origBeginUndo = null;
+  var origEndUndo = null;
+  var shimmedUndo = false;
+
   try {
     app.beginSuppressDialogs();
     dialogsSuppressed = true;
-    app.beginUndoGroup(undoName);
-    undoGroupStarted = true;
+
+    if (wantUndo) {
+      hadProjectBefore = (typeof app !== "undefined" && app && app.project) ? true : false;
+      projectBefore = hadProjectBefore ? app.project : null;
+      app.beginUndoGroup(undoName);
+      undoGroupStarted = true;
+
+      try {
+        origBeginUndo = app.beginUndoGroup;
+        origEndUndo = app.endUndoGroup;
+        var nestedDepth = 0;
+        app.beginUndoGroup = function(_innerName) { nestedDepth++; };
+        app.endUndoGroup = function() { if (nestedDepth > 0) nestedDepth--; };
+        shimmedUndo = (app.beginUndoGroup !== origBeginUndo);
+      } catch (eShim) {
+        shimmedUndo = false;
+      }
+    }
+
     return evaluateCommandScript(script);
   } finally {
+    if (shimmedUndo) {
+      try {
+        app.beginUndoGroup = origBeginUndo;
+        app.endUndoGroup = origEndUndo;
+      } catch (eRestore) {}
+    }
     try {
       if (undoGroupStarted) {
-        app.endUndoGroup();
+        var projectIntact = !hadProjectBefore || (typeof app !== "undefined" && app && app.project && app.project === projectBefore);
+        if (projectIntact) {
+          app.endUndoGroup();
+        }
       }
     } finally {
       if (dialogsSuppressed) {
@@ -154,63 +289,79 @@ function runCommandScript(script, undoName) {
 }
 
 /**
+ * Write a response payload atomically via temp file + rename without blocking the AE UI thread.
+ */
+function writeResponsePayload(commandFile, response) {
+  var payload = JSON.stringify(response);
+  var responsePath = commandFile.fsName + ".response";
+  var responseFile = new File(responsePath);
+  var tmpFile = new File(responsePath + ".tmp");
+
+  tmpFile.encoding = "UTF-8";
+  if (tmpFile.open("w")) {
+    tmpFile.write(payload);
+    tmpFile.close();
+    if (responseFile.exists) {
+      responseFile.remove();
+    }
+    if (tmpFile.rename(commandFile.name + ".response")) {
+      return;
+    }
+    tmpFile.remove();
+  }
+
+  // Fallback if atomic rename fails
+  responseFile.encoding = "UTF-8";
+  responseFile.open("w");
+  responseFile.write(payload);
+  responseFile.close();
+}
+
+/**
  * Write a success response file
  */
 function writeSuccessResponse(commandFile, data) {
-  var responsePath = commandFile.fsName + ".response";
-  var responseFile = new File(responsePath);
-
-  var response = {
+  writeResponsePayload(commandFile, {
     success: true,
     data: data,
     commandId: extractCommandId(commandFile.name),
     timestamp: new Date().getTime()
-  };
-
-  responseFile.open("w");
-  responseFile.write(JSON.stringify(response));
-  responseFile.close();
-
-  // Small delay to ensure file system catches up
-  $.sleep(50);
+  });
 }
 
 /**
  * Write an error response file
  */
 function writeErrorResponse(commandFile, error) {
-  var responsePath = commandFile.fsName + ".response";
-  var responseFile = new File(responsePath);
-
-  var response = {
+  writeResponsePayload(commandFile, {
     success: false,
     error: error,
     commandId: extractCommandId(commandFile.name),
     timestamp: new Date().getTime()
-  };
-
-  responseFile.open("w");
-  responseFile.write(JSON.stringify(response));
-  responseFile.close();
-
-  $.sleep(50);
+  });
 }
 
 /**
- * Mark a command file as processed
+ * Mark a command file as processed and delete it to keep the IPC directory clean.
  */
 function markAsProcessed(file) {
+  AEMCP.processedCount = (AEMCP.processedCount || 0) + 1;
+
+  if (Object.keys(AEMCP.processedCommands).length > 500) {
+    AEMCP.processedCommands = {};
+  }
   AEMCP.processedCommands[file.name] = true;
 
-  // Rename to .processed to archive
+  if (file.remove()) {
+    return;
+  }
+
+  // Fallback: archive as .processed if immediate deletion fails
   var processedPath = file.fsName + ".processed";
   var processedFile = new File(processedPath);
-
-  // Remove old processed file if exists
   if (processedFile.exists) {
     processedFile.remove();
   }
-
   file.rename(file.name + ".processed");
 }
 
@@ -234,6 +385,7 @@ function extractCommandId(filename) {
  */
 function cleanupProcessedFiles(maxAge) {
   var folder = getCommandsFolder();
+
   maxAge = maxAge || 3600000; // Default 1 hour
   var now = new Date().getTime();
   var cleaned = 0;
@@ -271,7 +423,7 @@ function getMCPStatus() {
   return JSON.stringify({
     isRunning: AEMCP.isRunning,
     folder: AEMCP.commandsFolder ? AEMCP.commandsFolder.fsName : null,
-    processedCount: Object.keys(AEMCP.processedCommands).length,
+    processedCount: AEMCP.processedCount || Object.keys(AEMCP.processedCommands).length,
     aeVersion: app.version,
     project: app.project.file ? app.project.file.name : "Untitled"
   });
@@ -381,4 +533,25 @@ if (typeof Object.keys !== "function") {
     }
     return keys;
   };
+}
+
+// Export core bridge entry points onto $.global when running in ExtendScript
+// so live $.evalFile() hot-reloads replace older function bindings cleanly.
+if (typeof $ !== "undefined" && $ && $.global) {
+  $.global.AEMCP = AEMCP;
+  $.global.initMCP = initMCP;
+  $.global.isCommandJsonFile = isCommandJsonFile;
+  $.global.processCommands = processCommands;
+  $.global.processCommandFile = processCommandFile;
+  $.global.evaluateCommandScript = evaluateCommandScript;
+  $.global.shouldSkipUndoGroup = shouldSkipUndoGroup;
+  $.global.runCommandScript = runCommandScript;
+  $.global.writeResponsePayload = writeResponsePayload;
+  $.global.writeSuccessResponse = writeSuccessResponse;
+  $.global.writeErrorResponse = writeErrorResponse;
+  $.global.markAsProcessed = markAsProcessed;
+  $.global.cleanupProcessedFiles = cleanupProcessedFiles;
+  $.global.getMCPStatus = getMCPStatus;
+  $.global.stopMCP = stopMCP;
+  $.global.executeScript = executeScript;
 }

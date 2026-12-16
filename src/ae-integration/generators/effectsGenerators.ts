@@ -217,39 +217,49 @@ export function generateApplyEffect(params: {
   // Resolve effect match name
   const matchName = EFFECT_MATCH_NAMES[params.effect] || params.effect;
 
-  script += 'var effects = layer.property("Effects");\n';
+  script += 'var effects = layer.property("ADBE Effect Parade");\n';
   script += 'var effect = effects.addProperty("' + escapeString(matchName) + '");\n';
   script += 'if (!effect) {\n';
   script += '  throw new Error("Effect not found or not installed: ' + escapeString(params.effect) + '");\n';
   script += '}\n';
 
-  // Apply properties if provided
+  script += 'var appliedProps = [];\n';
+  script += 'var failedProps = [];\n';
+  // Apply properties if provided (reporting failures instead of silently swallowing them)
   if (params.properties) {
     for (const propName in params.properties) {
+      if (!Object.prototype.hasOwnProperty.call(params.properties, propName)) continue;
       const value = params.properties[propName];
       script += 'try {\n';
       script += '  var propRef = effect.property("' + escapeString(propName) + '");\n';
-      script += '  if (propRef) {\n';
+      script += '  if (!propRef) {\n';
+      script += '    failedProps.push({ property: "' + escapeString(propName) + '", error: "Property not found on effect" });\n';
+      script += '  } else {\n';
 
       if (Array.isArray(value)) {
         script += '    propRef.setValue(' + arrayToES3(value) + ');\n';
-      } else if (typeof value === 'object' && value.r !== undefined) {
+      } else if (value && typeof value === 'object' && value.r !== undefined) {
         script += '    propRef.setValue(' + colorToES3(value) + ');\n';
-      } else if (typeof value === 'number' || typeof value === 'boolean') {
+      } else if (typeof value === 'boolean') {
+        script += '    propRef.setValue(' + (value ? 1 : 0) + ');\n';
+      } else if (typeof value === 'number') {
         script += '    propRef.setValue(' + value + ');\n';
       } else if (typeof value === 'string') {
         script += '    propRef.setValue("' + escapeString(value) + '");\n';
       }
 
+      script += '    appliedProps.push("' + escapeString(propName) + '");\n';
       script += '  }\n';
-      script += '} catch (e) { /* Property not found */ }\n';
+      script += '} catch (e) { failedProps.push({ property: "' + escapeString(propName) + '", error: e.toString() }); }\n';
     }
   }
 
   script += generateResultObject({
     effectName: 'effect.name',
     matchName: 'effect.matchName',
-    effectIndex: 'effect.propertyIndex'
+    effectIndex: 'effect.propertyIndex',
+    appliedProperties: 'appliedProps',
+    failedProperties: 'failedProps'
   });
 
   return wrapInUndoGroup(script, 'Apply Effect');
@@ -346,10 +356,10 @@ export function generateModifyEffectProperties(params: {
   script += generateCompAccess(params.compId, params.compName);
   script += generateLayerAccess('comp', params.layerIndex, params.layerName);
 
-  script += 'var effects = layer.property("Effects");\n';
+  script += 'var effects = layer.property("ADBE Effect Parade");\n';
 
   if (params.effectIndex) {
-    script += 'var effect = effects(' + params.effectIndex + ');\n';
+    script += 'var effect = effects.property(' + params.effectIndex + ');\n';
   } else if (params.effectName) {
     script += 'var effect = effects.property("' + escapeString(params.effectName) + '");\n';
   } else {
@@ -361,19 +371,25 @@ export function generateModifyEffectProperties(params: {
   script += '  throw new Error("Effect not found");\n';
   script += '}\n';
 
-  // Modify properties
+  // Modify properties and report both successes and failures explicitly
   script += 'var modifiedProps = [];\n';
+  script += 'var failedProps = [];\n';
   for (const propName in params.properties) {
+    if (!Object.prototype.hasOwnProperty.call(params.properties, propName)) continue;
     const value = params.properties[propName];
     script += 'try {\n';
     script += '  var propRef = effect.property("' + escapeString(propName) + '");\n';
-    script += '  if (propRef) {\n';
+    script += '  if (!propRef) {\n';
+    script += '    failedProps.push({ property: "' + escapeString(propName) + '", error: "Property not found on effect" });\n';
+    script += '  } else {\n';
 
     if (Array.isArray(value)) {
       script += '    propRef.setValue(' + arrayToES3(value) + ');\n';
-    } else if (typeof value === 'object' && value.r !== undefined) {
+    } else if (value && typeof value === 'object' && value.r !== undefined) {
       script += '    propRef.setValue(' + colorToES3(value) + ');\n';
-    } else if (typeof value === 'number' || typeof value === 'boolean') {
+    } else if (typeof value === 'boolean') {
+      script += '    propRef.setValue(' + (value ? 1 : 0) + ');\n';
+    } else if (typeof value === 'number') {
       script += '    propRef.setValue(' + value + ');\n';
     } else if (typeof value === 'string') {
       script += '    propRef.setValue("' + escapeString(value) + '");\n';
@@ -381,12 +397,14 @@ export function generateModifyEffectProperties(params: {
 
     script += '    modifiedProps.push("' + escapeString(propName) + '");\n';
     script += '  }\n';
-    script += '} catch (e) {}\n';
+    script += '} catch (e) { failedProps.push({ property: "' + escapeString(propName) + '", error: e.toString() }); }\n';
   }
 
   script += generateResultObject({
     effectName: 'effect.name',
-    modifiedProperties: 'modifiedProps'
+    matchName: 'effect.matchName',
+    modifiedProperties: 'modifiedProps',
+    failedProperties: 'failedProps'
   });
 
   return wrapInUndoGroup(script, 'Modify Effect Properties');
@@ -545,23 +563,65 @@ export function generateListEffects(params: {
   compName?: string;
   layerIndex?: number;
   layerName?: string;
+  includeParameters?: boolean;
 }): string {
   let script = '';
   script += generateProjectCheck();
   script += generateCompAccess(params.compId, params.compName);
   script += generateLayerAccess('comp', params.layerIndex, params.layerName);
 
-  script += 'var effects = layer.property("Effects");\n';
-  script += 'var effectList = [];\n';
+  const includeParams = params.includeParameters !== false;
 
-  script += 'for (var i = 1; i <= effects.numProperties; i++) {\n';
-  script += '  var effect = effects(i);\n';
-  script += '  effectList.push({\n';
-  script += '    index: i,\n';
-  script += '    name: effect.name,\n';
-  script += '    matchName: effect.matchName,\n';
-  script += '    enabled: effect.enabled\n';
-  script += '  });\n';
+  script += 'function __safeVal(p) {\n';
+  script += '  try {\n';
+  script += '    if (typeof PropertyValueType !== "undefined" && (p.propertyValueType === PropertyValueType.NO_VALUE || p.propertyValueType === PropertyValueType.CUSTOM_VALUE)) return null;\n';
+  script += '    var v = p.value;\n';
+  script += '    if (typeof v === "number") return isFinite(v) ? Math.round(v * 10000) / 10000 : null;\n';
+  script += '    if (typeof v === "boolean" || typeof v === "string") return v;\n';
+  script += '    if (v instanceof Array) {\n';
+  script += '      var arr = [];\n';
+  script += '      for (var k = 0; k < v.length; k++) {\n';
+  script += '        arr.push((typeof v[k] === "number" && isFinite(v[k])) ? Math.round(v[k] * 10000) / 10000 : v[k]);\n';
+  script += '      }\n';
+  script += '      return arr;\n';
+  script += '    }\n';
+  script += '  } catch (eV) {}\n';
+  script += '  return null;\n';
+  script += '}\n';
+
+  script += 'var effects = layer.property("ADBE Effect Parade");\n';
+  script += 'var effectList = [];\n';
+  script += 'if (effects) {\n';
+  script += '  for (var i = 1; i <= effects.numProperties; i++) {\n';
+  script += '    var effect = effects.property(i);\n';
+  script += '    var entry = {\n';
+  script += '      index: i,\n';
+  script += '      name: effect.name,\n';
+  script += '      matchName: effect.matchName,\n';
+  script += '      enabled: effect.enabled\n';
+  script += '    };\n';
+  if (includeParams) {
+    script += '    var paramsList = [];\n';
+    script += '    for (var j = 1; j <= effect.numProperties; j++) {\n';
+    script += '      try {\n';
+    script += '        var ep = effect.property(j);\n';
+    script += '        if (!ep) continue;\n';
+    script += '        if (typeof PropertyValueType !== "undefined" && ep.propertyValueType === PropertyValueType.NO_VALUE) continue;\n';
+    script += '        var pInfo = {\n';
+    script += '          index: j,\n';
+    script += '          name: ep.name,\n';
+    script += '          matchName: ep.matchName,\n';
+    script += '          value: __safeVal(ep),\n';
+    script += '          numKeys: ep.numKeys || 0\n';
+    script += '        };\n';
+    script += '        try { if (ep.expressionEnabled) pInfo.expression = ep.expression; if (ep.expressionError) pInfo.expressionError = ep.expressionError; } catch (eEx) {}\n';
+    script += '        paramsList.push(pInfo);\n';
+    script += '      } catch (eP) {}\n';
+    script += '    }\n';
+    script += '    entry.parameters = paramsList;\n';
+  }
+  script += '    effectList.push(entry);\n';
+  script += '  }\n';
   script += '}\n';
 
   script += 'effectList;\n';

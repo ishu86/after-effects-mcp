@@ -64,6 +64,9 @@ export function generateModifyComposition(params: {
   frameRate?: number;
   duration?: number;
   backgroundColor?: { r: number; g: number; b: number };
+  motionBlur?: boolean;
+  shutterAngle?: number;
+  shutterPhase?: number;
 }): string {
   let script = '';
   script += generateProjectCheck();
@@ -86,6 +89,15 @@ export function generateModifyComposition(params: {
   }
   if (params.backgroundColor) {
     script += 'comp.bgColor = ' + colorToES3(params.backgroundColor) + ';\n';
+  }
+  if (params.motionBlur !== undefined) {
+    script += 'comp.motionBlur = ' + (params.motionBlur ? 'true' : 'false') + ';\n';
+  }
+  if (params.shutterAngle !== undefined) {
+    script += 'comp.shutterAngle = ' + params.shutterAngle + ';\n';
+  }
+  if (params.shutterPhase !== undefined) {
+    script += 'comp.shutterPhase = ' + params.shutterPhase + ';\n';
   }
 
   script += generateResultObject({
@@ -339,12 +351,14 @@ export function generateGetCompReport(params: {
   compName?: string;
   sampleTimes?: number[];
   textPreview?: number;
+  maxKeysPerProp?: number;
 }): string {
   let script = '';
   script += generateProjectCheck();
   script += generateCompAccess(params.compId, params.compName);
 
   const preview = params.textPreview || 120;
+  const maxKeys = params.maxKeysPerProp || 50;
 
   // -- helpers (ES3) --
   // Never emit NaN/Infinity: CEP JSON.stringify polyfills turn them into bare
@@ -419,7 +433,7 @@ export function generateGetCompReport(params: {
   script += '          if (!entry) { entry = { path: here }; }\n';
   script += '          entry.numKeys = sub.numKeys;\n';
   script += '          entry.keys = [];\n';
-  script += '          for (var k = 1; k <= sub.numKeys && k <= 10; k++) {\n';
+  script += '          for (var k = 1; k <= sub.numKeys && k <= ' + maxKeys + '; k++) {\n';
   script += '            entry.keys.push({ t: __r2(sub.keyTime(k)), v: __vec(sub.keyValue(k)) });\n';
   script += '          }\n';
   script += '        }\n';
@@ -435,36 +449,51 @@ export function generateGetCompReport(params: {
   script += 'report.layers = [];\n';
   script += 'for (var li = 1; li <= comp.numLayers; li++) {\n';
   script += '  var ly = comp.layer(li);\n';
-  script += '  var L = { index: li, name: ly.name, matchName: ly.matchName, enabled: ly.enabled, inPoint: __r2(ly.inPoint), outPoint: __r2(ly.outPoint) };\n';
-  script += '  try { L.threeD = ly.threeDLayer; } catch (e3) {}\n';
-  script += '  try { L.parent = ly.parent ? ly.parent.name : null; } catch (eP) {}\n';
+  script += '  var L = { index: li, name: ly.name, matchName: ly.matchName, enabled: ly.enabled, inPoint: __r2(ly.inPoint), outPoint: __r2(ly.outPoint), startTime: __r2(ly.startTime) };\n';
+  script += '  try { L.sourceId = (ly.source && ly.source.id !== undefined) ? ly.source.id : null; L.sourceName = ly.source ? ly.source.name : null; } catch (eSrc) {}\n';
+  script += '  try { L.threeD = !!ly.threeDLayer; } catch (e3) {}\n';
+  script += '  try { L.collapseTransformation = !!ly.collapseTransformation; } catch (eCt) {}\n';
+  script += '  try { L.parent = ly.parent ? ly.parent.name : null; L.parentIndex = ly.parent ? ly.parent.index : null; } catch (eP) {}\n';
   script += '  try {\n';
   script += '    var rc = ly.sourceRectAtTime(ly.inPoint, false);\n';
   script += '    L.rect = { w: Math.round(rc.width), h: Math.round(rc.height), left: Math.round(rc.left), top: Math.round(rc.top) };\n';
   script += '  } catch (eR) {}\n';
-  script += '  try { L.position = __vec(ly.property("Position").value); } catch (ePos) {}\n';
-  script += '  try { L.anchor = __vec(ly.property("Anchor Point").value); } catch (eA) {}\n';
-  script += '  try { L.scale = __vec(ly.property("Scale").value); } catch (eSc) {}\n';
-  script += '  try { L.opacity = __r2(ly.property("Opacity").value); } catch (eO) {}\n';
-  script += '  try {\n';
-  script += '    if (ly.threeDLayer) {\n';
-  script += '      L.rotX = __r2(ly.property("X Rotation").value);\n';
-  script += '      L.rotY = __r2(ly.property("Y Rotation").value);\n';
-  script += '      L.rotZ = __r2(ly.property("Z Rotation").value);\n';
-  script += '    } else {\n';
-  script += '      L.rotation = __r2(ly.property("Rotation").value);\n';
-  script += '    }\n';
-  script += '  } catch (eRot) {}\n';
+  script += '  var lxf = ly.property("ADBE Transform Group");\n';
+  script += '  if (lxf) {\n';
+  script += '    try { L.position = __vec(lxf.property("ADBE Position").value); } catch (ePos) {}\n';
+  script += '    try { L.anchor = __vec(lxf.property("ADBE Anchor Point").value); } catch (eA) {}\n';
+  script += '    try { L.scale = __vec(lxf.property("ADBE Scale").value); } catch (eSc) {}\n';
+  script += '    try { L.opacity = __r2(lxf.property("ADBE Opacity").value); } catch (eO) {}\n';
+  script += '    try {\n';
+  script += '      if (ly.threeDLayer) {\n';
+  script += '        L.rotX = __r2(lxf.property("ADBE Rotate X").value);\n';
+  script += '        L.rotY = __r2(lxf.property("ADBE Rotate Y").value);\n';
+  script += '        L.rotZ = __r2(lxf.property("ADBE Rotate Z").value);\n';
+  script += '      } else {\n';
+  script += '        L.rotation = __r2(lxf.property("ADBE Rotate Z").value);\n';
+  script += '      }\n';
+  script += '    } catch (eRot) {}\n';
+  script += '  }\n';
   script += '  if (ly instanceof TextLayer) {\n';
   script += '    try {\n';
-  script += '      var td = ly.property("Source Text").value;\n';
+  script += '      var td = ly.property("ADBE Text Properties").property("ADBE Text Document").value;\n';
   script += '      L.text = { font: td.font, fontFamily: td.fontFamily, fontSize: __r2(td.fontSize), tracking: __r2(td.tracking), preview: String(td.text).substring(0, ' + preview + ') };\n';
   script += '      try { L.text.leading = __r2(td.leading); } catch (eLd) {}\n';
   script += '    } catch (eT) {}\n';
   script += '  }\n';
   script += '  if (ly.matchName === "ADBE Camera Layer") {\n';
-  script += '    try { L.zoom = __r2(ly.property("Camera Options").property("Zoom").value); } catch (eZ) {}\n';
+  script += '    try { L.zoom = __r2(ly.property("ADBE Camera Options Group").property("ADBE Camera Zoom").value); } catch (eZ) {}\n';
   script += '  }\n';
+  script += '  try {\n';
+  script += '    var fxParade = ly.property("ADBE Effect Parade");\n';
+  script += '    if (fxParade && fxParade.numProperties > 0) {\n';
+  script += '      L.effects = [];\n';
+  script += '      for (var ei = 1; ei <= fxParade.numProperties; ei++) {\n';
+  script += '        var fx = fxParade.property(ei);\n';
+  script += '        L.effects.push({ index: ei, name: fx.name, matchName: fx.matchName, enabled: fx.enabled });\n';
+  script += '      }\n';
+  script += '    }\n';
+  script += '  } catch (eFx) {}\n';
   script += '  var animated = [];\n';
   script += '  __walk(ly, "", animated, 0);\n';
   script += '  if (animated.length > 0) { L.animatedProps = animated; }\n';
@@ -473,15 +502,19 @@ export function generateGetCompReport(params: {
   script += '    var T = sampleTimes[st];\n';
   script += '    if (T < ly.inPoint || T > ly.outPoint) { continue; }\n';
   script += '    try {\n';
-  script += '      var hasAnim = false;\n';
-  script += '      var pp = ly.property("Position");\n';
-  script += '      var op = ly.property("Opacity");\n';
-  script += '      var sp = ly.property("Scale");\n';
-  script += '      if (pp && (pp.numKeys > 0 || pp.expressionEnabled)) { hasAnim = true; }\n';
-  script += '      if (op && (op.numKeys > 0 || op.expressionEnabled)) { hasAnim = true; }\n';
-  script += '      if (sp && (sp.numKeys > 0 || sp.expressionEnabled)) { hasAnim = true; }\n';
-  script += '      if (hasAnim) {\n';
-  script += '        samples.push({ t: __r2(T), position: __vec(pp.valueAtTime(T, false)), scale: __vec(sp.valueAtTime(T, false)), opacity: __r2(op.valueAtTime(T, false)) });\n';
+  script += '      if (lxf) {\n';
+  script += '        var hasAnim = false;\n';
+  script += '        var pp = lxf.property("ADBE Position");\n';
+  script += '        var op = lxf.property("ADBE Opacity");\n';
+  script += '        var sp = lxf.property("ADBE Scale");\n';
+  script += '        var rz = lxf.property("ADBE Rotate Z");\n';
+  script += '        if (pp && (pp.numKeys > 0 || pp.expressionEnabled)) { hasAnim = true; }\n';
+  script += '        if (op && (op.numKeys > 0 || op.expressionEnabled)) { hasAnim = true; }\n';
+  script += '        if (sp && (sp.numKeys > 0 || sp.expressionEnabled)) { hasAnim = true; }\n';
+  script += '        if (rz && (rz.numKeys > 0 || rz.expressionEnabled)) { hasAnim = true; }\n';
+  script += '        if (hasAnim) {\n';
+  script += '          samples.push({ t: __r2(T), position: pp ? __vec(pp.valueAtTime(T, false)) : null, scale: sp ? __vec(sp.valueAtTime(T, false)) : null, opacity: op ? __r2(op.valueAtTime(T, false)) : null, rotationZ: rz ? __r2(rz.valueAtTime(T, false)) : null });\n';
+  script += '        }\n';
   script += '      }\n';
   script += '    } catch (eSm) {}\n';
   script += '  }\n';

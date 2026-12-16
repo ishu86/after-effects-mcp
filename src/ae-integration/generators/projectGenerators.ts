@@ -189,6 +189,16 @@ export function generateListProjectItems(params: { type?: string }): string {
   let script = '';
   script += generateProjectCheck();
 
+  script += 'function __folderPath(item) {\n';
+  script += '  var parts = [];\n';
+  script += '  var p = item.parentFolder;\n';
+  script += '  while (p && p !== app.project.rootFolder) {\n';
+  script += '    parts.unshift(p.name);\n';
+  script += '    p = p.parentFolder;\n';
+  script += '  }\n';
+  script += '  return parts.join("/");\n';
+  script += '}\n';
+
   script += 'var items = [];\n';
   script += 'for (var i = 1; i <= app.project.numItems; i++) {\n';
   script += '  var item = app.project.item(i);\n';
@@ -205,12 +215,27 @@ export function generateListProjectItems(params: { type?: string }): string {
   script += '    id: item.id,\n';
   script += '    name: item.name,\n';
   script += '    type: itemType,\n';
-  script += '    parentFolder: item.parentFolder ? item.parentFolder.name : null\n';
+  script += '    parentFolder: (item.parentFolder && item.parentFolder !== app.project.rootFolder) ? item.parentFolder.name : null,\n';
+  script += '    parentFolderId: (item.parentFolder && item.parentFolder !== app.project.rootFolder) ? item.parentFolder.id : null,\n';
+  script += '    folderPath: __folderPath(item)\n';
   script += '  };\n';
   script += '  if (item instanceof CompItem || item instanceof FootageItem) {\n';
   script += '    itemInfo.width = item.width;\n';
   script += '    itemInfo.height = item.height;\n';
   script += '    itemInfo.duration = item.duration;\n';
+  script += '    itemInfo.frameRate = item.frameRate;\n';
+  script += '    itemInfo.hasAudio = !!item.hasAudio;\n';
+  script += '    if (item.usedIn && item.usedIn.length > 0) {\n';
+  script += '      var uList = [];\n';
+  script += '      for (var u = 0; u < item.usedIn.length; u++) {\n';
+  script += '        uList.push({ id: item.usedIn[u].id, name: item.usedIn[u].name });\n';
+  script += '      }\n';
+  script += '      itemInfo.usedInComps = uList;\n';
+  script += '    }\n';
+  script += '  }\n';
+  script += '  if (item instanceof FootageItem) {\n';
+  script += '    itemInfo.filePath = item.file ? item.file.fsName : null;\n';
+  script += '    itemInfo.missing = !!item.footageMissing;\n';
   script += '  }\n';
   script += '  items.push(itemInfo);\n';
   script += '}\n';

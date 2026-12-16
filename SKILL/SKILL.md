@@ -1,19 +1,17 @@
 ---
 name: ae-mcp
-description: Drive Adobe After Effects through the ae-mcp tools. Use when the user wants to create, edit, animate or render anything in After Effects - compositions, text, shape layers and bezier paths, trim paths and other shape operators, masks, keyframes and easing, expressions, effects and particles (CC Particle World, Particle Systems II, Particle Playground), 3D layers with cameras, lights and extrusion, lower thirds, title cards, transitions, logo reveals, markers, and the render queue or Adobe Media Encoder. Trigger on phrases like "in After Effects", "make a motion graphic", "animate this", "add keyframes", "draw on a line", "mask this", "extrude the text", "render this comp", or AE terms like comp, precomp, expression, trim paths, render queue.
+description: Drive Adobe After Effects through the ae-mcp tools. Use when the user wants to create, edit, animate, inspect or render anything in After Effects - compositions, text, shape layers and bezier paths, dashes and trim paths, masks, track mattes, time remapping, layer duplication and reordering, keyframes and spatial/temporal easing, batch scene builds, expressions, effects and particles, 3D layers with cameras, lights and extrusion, contact sheet previews, audio beat detection, project diagnostics, and the render queue or Adobe Media Encoder. Trigger on phrases like "in After Effects", "make a motion graphic", "animate this", "add keyframes", "sync to beats", "draw on a line", "mask this", "track matte", "extrude the text", "render this comp", or AE terms like comp, precomp, expression, trim paths, time remap, render queue.
 ---
 
 # After Effects MCP
 
-These tools send ExtendScript to After Effects through the AE-MCP CEP extension. It starts by itself when After Effects launches; the AE-MCP panel (Window > Extensions > AE-MCP) is optional and only shows status. If every call times out, ask the user to check that After Effects is running and, if they just installed AE-MCP, to restart it.
-
-For worked recipes, read `examples.md` in this skill.
+These tools send ExtendScript to After Effects through the AE-MCP CEP extension, which starts automatically in the background when After Effects opens. Opening **Window > Extensions > AE-MCP** is optional and shows the listener status. If every call times out, ask the user to check that After Effects is open (restarting it if AE-MCP was just installed) and no modal dialog is blocking it.
 
 ## Before you act
 
 - **Ask before calling tools that change the open project as a whole**: `save_project`, `close_project`, `open_project`, `create_project`, `reduce_project`, `collect_files`, `organize_project_items`, `import_footage`, `import_folder`, `replace_footage`. The user usually has real work open.
-- **Look before you edit.** Call `list_compositions`, `list_layers` or `get_layer_info` rather than guessing names.
-- **Each tool call runs inside an undo group.** Prefer a few purposeful calls over many tiny ones, so the user can undo cleanly.
+- **Look before you edit.** Call `get_project_diagnostics`, `list_compositions`, `list_layers` or `get_layer_info` rather than guessing names, precomp nesting, or audio state.
+- **Batch multi-step edits.** Each tool call runs inside one AE undo group. Use `batch_commands` when creating or modifying several layers/effects at once, and `set_keyframes_batch` when writing multiple keyframes or animating several properties on a layer — both collapse dozens of IPC round-trips into one fast call and one clean `Ctrl+Z`.
 - Times are in **seconds**. Colours are **0-1** RGB objects: `{"r": 1, "g": 0.5, "b": 0}`.
 
 ## Property paths
@@ -48,6 +46,8 @@ A dotted path such as `Effects.Gaussian Blur.Blurriness` is looked up as one pro
 
 **3. Shape groups created by these tools are named `Group 1`**, not `Shape 1` (that name only appears on shapes drawn by hand with the Pen tool). Operators live *inside* the group's `Contents`, so Trim Paths is `Contents/Group 1/Contents/Trim Paths 1/...`.
 
+**4. Discover unknown deep paths with `inspect_property_tree`.** It walks any layer or `rootPath` (Effects, Contents, Text, Masks, 3D) and returns both localized display `path` and universal `matchPath` (`ADBE ...`) strings ready to pass directly into `set_property_value`, `set_keyframe`, or `set_keyframes_batch`.
+
 For camera, light and material properties, use the dedicated `set_*_options` tools instead of paths - they report which properties the current renderer refused.
 
 ## Value formats
@@ -67,36 +67,46 @@ For camera, light and material properties, use the dedicated `set_*_options` too
 
 | Area | Tools |
 |---|---|
-| Project | `get_project_info`, `list_project_items`, `find_missing_footage`, `set_proxy`, `remove_proxy`, plus the project-wide tools listed under "Before you act" |
-| Compositions | `create_composition`, `modify_composition`, `duplicate_composition`, `delete_composition`, `list_compositions`, `get_composition_info`, `get_comp_report`, `set_active_composition`, `set_work_area`, `render_frame` |
-| Layers | `add_solid_layer`, `add_text_layer`, `add_text_layer_advanced`, `add_shape_layer`, `add_null_layer`, `add_adjustment_layer`, `add_camera_layer`, `add_light_layer`, `add_av_layer`, `modify_layer`, `delete_layer`, `list_layers`, `get_layer_info`, `precompose_layers` (see Known issues) |
+| Project & diagnostics | `get_project_info`, `get_project_diagnostics`, `list_project_items`, `find_missing_footage`, `set_proxy`, `remove_proxy`, plus the project-wide tools listed under "Before you act" |
+| Compositions & preview | `create_composition`, `modify_composition`, `duplicate_composition`, `delete_composition`, `list_compositions`, `get_composition_info`, `get_comp_report`, `set_active_composition`, `set_work_area`, `render_frame`, `render_contact_sheet` |
+| Layers | `add_solid_layer`, `add_text_layer`, `add_text_layer_advanced`, `modify_text_layer`, `add_shape_layer`, `add_null_layer`, `add_adjustment_layer`, `add_camera_layer`, `add_light_layer`, `add_av_layer`, `modify_layer`, `duplicate_layer`, `reorder_layer`, `set_track_matte`, `set_time_remap`, `center_anchor_point`, `delete_layer`, `list_layers`, `get_layer_info`, `precompose_layers` (see Known issues) |
 | Shape paths | `create_path`, `get_path`, `set_path_keyframes`, `add_shape_operator` |
 | Masks | `add_mask`, `list_masks`, `get_mask_path`, `set_mask_path`, `set_mask_keyframes`, `set_mask_properties`, `delete_mask` |
 | 3D | `set_comp_renderer`, `get_3d_info`, `set_3d_layer`, `set_material_options`, `set_geometry_options`, `set_camera_options`, `set_light_options` |
-| Keyframes | `set_keyframe`, `set_keyframe_advanced`, `get_keyframes`, `apply_easy_ease`, `set_temporal_ease`, `offset_keyframes`, `scale_keyframe_timing`, `reverse_keyframes`, `copy_keyframes` |
+| Keyframes & properties | `set_property_value`, `set_keyframe`, `set_keyframe_advanced`, `set_keyframes_batch`, `delete_keyframes`, `get_keyframes`, `apply_easy_ease`, `set_temporal_ease`, `offset_keyframes`, `scale_keyframe_timing`, `reverse_keyframes`, `copy_keyframes` |
 | Expressions | `set_expression`, `get_expression`, `remove_expression`, `enable_expression`, `batch_set_expressions`, `add_expression_control`, `apply_expression_template`, `link_properties` |
 | Effects | `apply_effect`, `apply_effect_template`, `modify_effect_properties`, `remove_effect`, `reorder_effects`, `copy_effects`, `list_effects` |
+| Automation & audio | `batch_commands`, `execute_extendscript`, `inspect_property_tree`, `analyze_audio_beats` |
 | Templates | `create_lower_third`, `create_title_card`, `create_transition`, `create_logo_reveal`, `create_text_animator` |
 | Markers and time | `add_composition_marker`, `add_layer_marker`, `get_markers`, `delete_marker`, `get_current_time`, `set_current_time`, `snap_to_marker`, `get_nearest_marker`, `navigate_markers` |
 | Render | `add_to_render_queue`, `list_render_queue`, `list_render_templates`, `set_render_queue_item`, `remove_from_render_queue`, `control_render`, `queue_in_ame` |
 
-**Not available** - say so rather than improvising: duplicating a layer, time remapping, the motion-blur switch, track mattes, layer styles, and setting gradient colours.
+**Not available in ExtendScript** - say so rather than improvising: adding Layer Styles from scratch and setting gradient colour stops (`ADBE Vector Grad Colors` is exposed as `NO_VALUE`). For rare ExtendScript DOM features not covered by a dedicated tool, use `execute_extendscript` (strictly ES3: `var` / `function`, no `let`/`const`/arrow functions).
 
-## Keyframes
+## Keyframes, spatial paths & layer workflow
 
-- `set_keyframe` - value at a time. `set_keyframe_advanced` adds `inType` / `outType` (`LINEAR`, `BEZIER`, `HOLD`) and `inEase` / `outEase` as `{"speed": 0, "influence": 33}`.
-- `apply_easy_ease` - `keyframeIndex` for one key, omit it for all. Works on Position.
+- `set_property_value` - sets a static value on any non-animated property path without creating keyframes (rejects properties that already have keyframes; use `set_keyframe` or `delete_keyframes` for animated properties).
+- `set_keyframes_batch` - writes an entire keyframe timeline on one property (`property` + `keyframes`) or across multiple properties (`tracks: [{ property, spatialLinear?, keyframes }]`) in one call.
+- `set_keyframe_advanced` / `set_keyframes_batch` - supports `inType` / `outType` (`LINEAR`, `BEZIER`, `HOLD`), `inEase` / `outEase` (`{"speed": 0, "influence": 80}` or per-dimension array), `spatialLinear: true` (zeros spatial tangents and disables auto-bezier on `Position` to prevent curved "boomerang" drift between stops), explicit `spatialInTangent` / `spatialOutTangent`, and `roving`.
+- `delete_keyframes` - removes keys by `keyframeIndices`, `time`, `timeRange`, or `all: true`.
+- `get_keyframes` - returns readable interpolation types (`LINEAR` / `BEZIER` / `HOLD`), temporal `inEase` / `outEase` (`speed`, `influence`), and spatial tangents.
+- `apply_easy_ease` - `keyframeIndex` for one key, omit it for all; optional `influence` (0.1-100, default 33.33). Works on Position and 2D/3D Scale.
 - `set_temporal_ease` - `keyframeIndex`, `inSpeed`, `inInfluence`, `outSpeed`, `outInfluence`.
 - `offset_keyframes` - `offset` in seconds. Refuses, changing nothing, if any key would move before 0.
 - `scale_keyframe_timing` - **`scale`** (must be > 0; 2 doubles the timing) and optional `anchorTime`. Refuses if keys would move before 0 or merge onto one frame.
 - `copy_keyframes` - `sourceLayerName`, `sourceProperty`, `targetLayerName`, `targetProperty`, `timeOffset`.
+- `center_anchor_point` - aligns a layer's anchor point to its `sourceRectAtTime` bounds (`center`, corners, or edges) while compensating `Position` for scale and 2D rotation so the layer does not jump. Always center the anchor on text/shape layers before animating `scale` or `rotation` if you want them to pivot around their visual center.
+- `duplicate_layer` - duplicates a layer `count` times in one step with optional `timeOffset`, `positionOffset`, `scaleOffset`, `rotationOffset`, `opacityDelta`, and `placeBelowOriginal`.
+- `set_track_matte` - sets `alpha`, `alphaInverted`, `luma`, `lumaInverted`, or `none` referencing any `matteLayerName` / `matteLayerIndex` (works on solids, footage, precomps, shape layers, and text layers).
+- `set_time_remap` - enables Time Remapping and writes `{ time, sourceTime, inType?, outType? }` keyframes (use `outType: "HOLD"` for freeze-frames).
+- `analyze_audio_beats` - extracts transient beat timestamps (`compTime`), estimated BPM, and an RMS loudness envelope from an audio layer, footage item, or `.wav` / media file so motion keyframes or markers can align to real audio hits.
 
-If one of these refuses with "Nothing was changed", the keyframes are untouched - fix the input and retry.
+If a keyframe retiming tool refuses with "Nothing was changed", the keyframes are untouched - fix the input and retry.
 
 ## Shape layers and paths
 
 - `add_shape_layer` - `shape`: `rectangle` (supports `roundness`), `ellipse`, `polygon`, `star` (`points`, `outerRadius`, `innerRadius`).
-- `create_path` - a real editable bezier path. `vertices` are `[x, y]` points relative to the layer, which the tool places at the comp centre. **`inTangents` / `outTangents` are relative to their own vertex**, not absolute. Omit them for corner points. `closed: false` for an open line.
+- `create_path` - a real editable bezier path. `vertices` are `[x, y]` points relative to the layer, which the tool places at the comp centre. **`inTangents` / `outTangents` are relative to their own vertex**, not absolute. Omit them for corner points. `closed: false` for an open line. Also supports stroke `lineCap` (`butt`, `round`, `projecting`), `lineJoin` (`miter`, `round`, `bevel`), `dashes` (`[dash, gap]`), and `dashOffset`. For a circular arc, tangent handle length is ~0.552 × radius (e.g. 55 for radius 100).
 - `set_path_keyframes` - each keyframe carries its own full vertex list. Keep the vertex count the same between keys for clean morphing.
 - `add_shape_operator` - `operator` is one of `trimPaths`, `repeater`, `roundCorners`, `zigZag`, `twist`, `puckerBloat`, `offsetPaths`, `wigglePaths`, `wiggleTransform`, `mergePaths`, `gradientFill`, `gradientStroke`. Set values with friendly keys, for example `{"start": 0, "end": 50}` for trim paths or `{"copies": 6}` for a repeater. To animate an operator, keyframe it through its path (see Property paths).
 - **Gradient colour stops cannot be set by script.** After Effects exposes them as read-only, so gradients render with default colours. Tell the user to set the colours by hand.
@@ -149,7 +159,7 @@ If one of these refuses with "Nothing was changed", the keyframes are untouched 
     - All five take their size from how fast the property arrives at the key, so a key with no incoming motion gets no effect - including a key with easy ease on its incoming side.
   - `speedControl` accumulates a keyframed speed slider (units per second) from the layer's `inPoint`. Add the slider first with `add_expression_control(controlType="slider", controlName="Speed")`; `params`: `controlName`, `multiplier`. Exact for linear and HOLD keys, including intervals clipped by trimming. Eased keys use a midpoint approximation; use linear/HOLD keys when accurate integration matters. On array properties such as Scale it adds to every dimension.
 - **Effect parameter lists are flat and reuse names.** Particle Playground has a dozen `Position`, `Affects`, `Min` and `Max` entries; CC Particle World has two `Distance`s. A display-name path such as `Effects/Particle Playground/Position` silently hits the first one. Use the parameter's match name as the last path segment instead: `Effects/CC Particle Systems II/CC Particle Systems II-0001`.
-- `link_properties` - `offset` is **added** to the linked value. It shifts a layer; it cannot scale motion. For parallax or other multipliers, write the expression with `set_expression`.
+- `link_properties` - `offset` is **added** to the linked value. It shifts a layer; it cannot scale motion. For parallax or other multipliers, write the expression with `set_expression` (e.g. `var c = thisComp.layer("Ctrl").transform.position; value + (c - c.valueAtTime(0)) * 0.5`).
 - In your own expressions, use `value` for the pre-expression value and `thisComp.layer("Name")` to reference other layers.
 
 ## Particles
@@ -174,7 +184,8 @@ Check a particle setup with `render_frame` before calling it done - these parame
 - Call `list_render_templates` first and use the user's existing presets by name.
 - `add_to_render_queue` - `outputPath`, `renderSettingsTemplate`, `outputModuleTemplate`, `timeSpanStart`, `timeSpanDuration`. **The output module decides the file type**: a `.mov` path with an H.264 module produces `.mp4`. Report the returned `outputPath`.
 - **`control_render` only supports `start` and `showWindow`.** `start` is synchronous and blocks the CEP bridge until the whole queue finishes: polling and stop/pause/resume are unavailable. **A command timeout does not cancel rendering.** Do not retry or modify the queue after a timeout until AE finishes; use AE's UI to interrupt a native render. Prefer `queue_in_ame` (`renderImmediately: true` to start encoding) for long jobs. `list_render_queue` inspects the native queue before/after rendering, not AME progress.
-- `render_frame` saves a single PNG (`time`, optional `outputDir` and `fileName`) and waits until the file is fully written. Use it to check your work.
+- `render_frame` saves a single PNG (`time`, optional `outputDir` and `fileName`) and waits until the file is fully written.
+- `render_contact_sheet` renders multiple frames across a composition (`count` or explicit `times`) and stitches them into a single grid PNG with timestamp/frame badges — prefer this over calling `render_frame` in a loop when checking motion progression.
 
 ## Known issues
 
@@ -185,7 +196,7 @@ Check a particle setup with `render_frame` before calling it done - these parame
 
 | Error | Likely cause |
 |---|---|
-| Timeout on every call | After Effects not running, not restarted since installing AE-MCP, listener stopped from the panel, or a modal dialog open |
+| Timeout on every call | After Effects not open, AE not restarted after installing AE-MCP, listener stopped in Window > Extensions > AE-MCP, or a modal dialog open in After Effects |
 | "Property not found" | Dotted path, wrong group name (`Group 1`, not `Shape 1`), or the property doesn't exist on this layer type |
 | "property or a parent property is hidden" | Renderer doesn't support it (see 3D), layer isn't 3D, or you asked for extrusion on a solid |
 | "Value is undefined" | Enum written in the wrong case, such as `"Screen"` instead of `SCREEN` |
@@ -193,9 +204,3 @@ Check a particle setup with `render_frame` before calling it done - these parame
 | "Nothing was changed" | A keyframe tool refused input that would have lost keys; nothing was modified |
 | "Composition not found" / "Layer not found" | Check exact names with `list_compositions` / `list_layers` |
 | File couldn't be saved | Use a full absolute path with forward slashes, such as `C:/Projects/job.aep` |
-
-## Timing guidelines
-
-- UI elements: 0.3-0.5 s. Text reveals: 0.5-1.5 s. Logo animations: 1-3 s. Title cards: 3-5 s. Transitions: 0.5-1.5 s.
-- Natural motion: easy ease both ways. Entrances: ease out. Exits: ease in. Loops: linear.
-- Common comp sizes: 1920x1080 landscape, 1080x1920 vertical, at 24, 30 or 60 fps.

@@ -139,7 +139,7 @@ CSInterface.prototype.removeEventListener = function(type, listener, obj) {
  * Dispatches a CEP event; object data is sent as JSON (same as Adobe's CSInterface)
  */
 CSInterface.prototype.dispatchEvent = function(event) {
-  if (typeof event.data === 'object') {
+  if (typeof event.data === 'object' && event.data !== null) {
     event.data = JSON.stringify(event.data);
   }
   window.__adobe_cep__.dispatchEvent(event);

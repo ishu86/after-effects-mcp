@@ -43,7 +43,13 @@ export {
   generateModifyLayer,
   generateDeleteLayer,
   generateListLayers,
-  generateGetLayerInfo
+  generateGetLayerInfo,
+  generateDuplicateLayer,
+  generateReorderLayer,
+  generateSetTrackMatte,
+  generateSetTimeRemap,
+  generateCenterAnchorPoint,
+  generateModifyTextLayer
 } from './generators/layerGenerators.js';
 
 // Keyframe generators
@@ -56,7 +62,10 @@ export {
   generateScaleKeyframeTiming,
   generateReverseKeyframes,
   generateCopyKeyframes,
-  generateGetKeyframes
+  generateGetKeyframes,
+  generateSetKeyframesBatch,
+  generateDeleteKeyframes,
+  generateSetPropertyValue
 } from './generators/keyframeGenerators.js';
 
 // Expression generators
@@ -171,6 +180,16 @@ export {
   generateControlRender,
   generateQueueInAME
 } from './generators/renderQueueGenerators.js';
+
+// Advanced automation, introspection & diagnostics generators
+export {
+  generateExecuteExtendscript,
+  generateBatchCommands,
+  generateInspectPropertyTree,
+  generateGetProjectDiagnostics,
+  generateRenderContactSheet,
+  generateAnalyzeAudioBeats
+} from './generators/advancedGenerators.js';
 
 // Helpers (for direct use if needed)
 export {

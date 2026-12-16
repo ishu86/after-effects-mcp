@@ -3,11 +3,6 @@ import vm from 'node:vm';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-// Runs the extension's own scripts in the order background.html and index.html
-// load them, with only the native window.__adobe_cep__ object faked.
-// bridge.test.ts gives createBridge() a hand-made csInterface, so it cannot see
-// a method missing from the bundled lib/CSInterface.js.
-
 function readExtensionFile(path: string) {
   return readFileSync(new URL(`../../cep-extension/${path}`, import.meta.url), 'utf8');
 }
@@ -55,13 +50,13 @@ function loadPage(scripts: string[], extraGlobals: Record<string, unknown> = {})
 }
 
 function fakeElement() {
-  const clickHandlers: Array<() => void> = [];
+  const clickHandlers: Array<(e?: unknown) => void> = [];
   return {
     textContent: '',
     disabled: false,
     scrollTop: 0,
     scrollHeight: 0,
-    addEventListener(type: string, handler: () => void) {
+    addEventListener(type: string, handler: (e?: unknown) => void) {
       if (type === 'click') clickHandlers.push(handler);
     },
     click() {
@@ -83,15 +78,18 @@ describe('CEP pages with the bundled lib/CSInterface.js', () => {
     assert.equal(page.timers.length, 1);
     assert.equal(page.hostCalls[0].script, 'initMCP()');
 
-    page.hostCalls[0].reply(JSON.stringify({ success: true, folder: '/docs/ae-mcp-commands' }));
+    page.hostCalls[0].reply(JSON.stringify({ success: true, folder: '/docs/ae-mcp-commands', aeVersion: '26.3', project: 'Demo.aep' }));
 
     const status = page.sent[page.sent.length - 1];
     assert.equal(status.type, events.status);
     assert.equal(status.scope, 'APPLICATION');
-    assert.equal(JSON.parse(String(status.data)).running, true);
+    const payload = JSON.parse(String(status.data));
+    assert.equal(payload.running, true);
+    assert.equal(payload.aeVersion, '26.3');
+    assert.equal(payload.project, 'Demo.aep');
   });
 
-  it('loads the panel and shows the listener status', () => {
+  it('loads the panel, shows listener status, and does NOT poll evalScript on periodic timer ticks', () => {
     const elements: Record<string, ReturnType<typeof fakeElement>> = {};
     const onLoaded: Array<() => void> = [];
     const document = {
@@ -111,11 +109,19 @@ describe('CEP pages with the bundled lib/CSInterface.js', () => {
 
     assert.equal(page.listeners[events.status]?.length, 1);
     assert.deepEqual(page.sent.map(event => event.type), [events.statusRequest]);
+    assert.equal(page.hostCalls.length, 1); // Initial one-shot getMCPStatus() only
+
+    // Simulate 10 periodic 2s heartbeat ticks: must ONLY send CSEvents, ZERO evalScript calls!
+    for (let i = 0; i < 10; i++) {
+      page.timers[0]();
+    }
+    assert.equal(page.hostCalls.length, 1);
 
     page.listeners[events.status][0]({
-      data: JSON.stringify({ running: true, folder: '/docs/ae-mcp-commands', processedCount: 0, lastError: null })
+      data: JSON.stringify({ running: true, folder: '/docs/ae-mcp-commands', aeVersion: '26.3', project: 'Test.aep', processedCount: 0, lastError: null })
     });
     assert.match(elements.status.textContent, /Listener: Running/);
+    assert.match(elements.status.textContent, /Project: Test\.aep/);
 
     elements.stopBtn.click();
     assert.equal(page.sent[page.sent.length - 1].type, events.stop);

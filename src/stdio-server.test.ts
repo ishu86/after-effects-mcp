@@ -7,26 +7,32 @@ import * as schemas from '@modelcontextprotocol/sdk/types.js';
 import * as validator from '@modelcontextprotocol/sdk/validation/ajv';
 import * as generators from './ae-integration/scriptGenerator.js';
 import * as errors from './ae-integration/errorHandler.js';
+import * as contactSheet from './ae-integration/contactSheet.js';
+import * as audioAnalyzer from './ae-integration/audioAnalyzer.js';
 
 type Handler = (request: any) => Promise<any>;
-type Tool = { name: string; inputSchema: any; generator: (params: any) => string };
+type Tool = { name: string; description: string; inputSchema: any; generator: (params: any) => string };
 
 // Load the real registration/handler code with only the transport and AE IPC
 // mocked. This exercises dispatch without starting AE or creating command files.
 function createServer() {
-  const handlers = new Map<unknown, Handler>();
-  const scripts: string[] = [];
-  class Server {
-    setRequestHandler(schema: unknown, handler: Handler) { handlers.set(schema, handler); }
-    async connect() {}
-  }
-  class FileCommunicator {
-    async executeScript(script: string) {
-      new vm.Script(script);
-      scripts.push(script);
-      return { success: true, data: { accepted: true } };
-    }
-  }
+	const handlers = new Map<unknown, Handler>();
+	const scripts: string[] = [];
+	const undoOptions: Array<string | false | undefined> = [];
+	const timeoutOptions: Array<number | undefined> = [];
+	class Server {
+		setRequestHandler(schema: unknown, handler: Handler) { handlers.set(schema, handler); }
+		async connect() {}
+	}
+	class FileCommunicator {
+		async executeScript(script: string, options?: { undoGroup?: string | false; timeoutMs?: number }) {
+			new vm.Script(script);
+			scripts.push(script);
+			undoOptions.push(options?.undoGroup);
+			timeoutOptions.push(options?.timeoutMs);
+			return { success: true, data: { accepted: true } };
+		}
+	}
   const modules: Record<string, unknown> = {
     '@modelcontextprotocol/sdk/server/index.js': { Server },
     '@modelcontextprotocol/sdk/server/stdio.js': { StdioServerTransport: class {} },
@@ -34,7 +40,9 @@ function createServer() {
     '@modelcontextprotocol/sdk/validation/ajv': validator,
     './ae-integration/file-communicator.js': { FileCommunicator },
     './ae-integration/scriptGenerator.js': generators,
-    './ae-integration/errorHandler.js': errors
+    './ae-integration/errorHandler.js': errors,
+    './ae-integration/contactSheet.js': contactSheet,
+    './ae-integration/audioAnalyzer.js': audioAnalyzer
   };
   const source = readFileSync(new URL('./stdio-server.ts', import.meta.url), 'utf8');
   const compiled = ts.transpileModule(source + '\nexport { TOOLS };', {
@@ -53,6 +61,8 @@ function createServer() {
   return {
     tools: exports.TOOLS!,
     scripts,
+    undoOptions,
+    timeoutOptions,
     list: () => handlers.get(schemas.ListToolsRequestSchema)!({}),
     call: (name: string, args: unknown) => handlers.get(schemas.CallToolRequestSchema)!({
       params: { name, arguments: args }
@@ -64,7 +74,7 @@ describe('MCP tool registration and dispatch', () => {
   it('registers every generator exactly once with a matching name', async () => {
     const server = createServer();
     const { tools } = await server.list();
-    assert.equal(tools.length, 102);
+    assert.equal(tools.length, 117);
     assert.equal(new Set(tools.map((tool: Tool) => tool.name)).size, tools.length);
     const normalized = (name: string) => name.replace(/_/g, '').toLowerCase();
     for (const [name, generate] of Object.entries(generators)) {
@@ -117,7 +127,22 @@ describe('MCP tool registration and dispatch', () => {
     snap_to_marker: { markerIndex: 1 },
     get_nearest_marker: { time: 1 },
     navigate_markers: { direction: 'next' },
-    batch_set_expressions: { expressions: [{ property: 'ADBE Transform Group/ADBE Rotate Z', expression: 'time' }] }
+    batch_set_expressions: { expressions: [{ property: 'ADBE Transform Group/ADBE Rotate Z', expression: 'time' }] },
+    duplicate_layer: { count: 2, timeOffset: 0.1, positionOffset: [20, 10] },
+    reorder_layer: { position: 'bottom' },
+    set_track_matte: { mode: 'alpha', matteLayerIndex: 2 },
+    set_time_remap: { enabled: true, keyframes: [{ time: 0, sourceTime: 0 }, { time: 1, sourceTime: 0.5, outType: 'HOLD' }] },
+    center_anchor_point: { alignment: 'center' },
+    modify_text_layer: { text: 'Updated Title', fontSize: 64 },
+    set_keyframes_batch: { property: 'position', spatialLinear: true, keyframes: [{ time: 0, value: [100, 100], outEase: { influence: 80 } }, { time: 1, value: [500, 100], inEase: { influence: 80 } }] },
+    delete_keyframes: { property: 'opacity', all: true },
+    set_property_value: { property: 'ADBE Transform Group/ADBE Opacity', value: 75 },
+    execute_extendscript: { script: 'return { items: app.project.numItems };' },
+    batch_commands: { operations: [{ tool: 'add_null_layer', args: { name: 'Ctrl' } }, { tool: 'modify_layer', args: { layerName: 'Ctrl', motionBlur: true } }] },
+    inspect_property_tree: { maxDepth: 3 },
+    get_project_diagnostics: {},
+    render_contact_sheet: { count: 4, columns: 2 },
+    analyze_audio_beats: { itemId: 2 }
   };
   for (const [name, args] of Object.entries(cases)) {
     it(`${name} dispatches to a syntactically valid script`, async () => {
@@ -138,7 +163,10 @@ describe('MCP tool registration and dispatch', () => {
     'get_path', 'set_path_keyframes', 'add_shape_operator', 'set_3d_layer',
     'set_material_options', 'set_geometry_options', 'set_camera_options', 'set_light_options',
     'add_mask', 'list_masks', 'get_mask_path', 'set_mask_path', 'set_mask_keyframes',
-    'set_mask_properties', 'delete_mask', 'batch_set_expressions'
+    'set_mask_properties', 'delete_mask', 'batch_set_expressions',
+    'duplicate_layer', 'reorder_layer', 'set_track_matte', 'set_time_remap',
+    'center_anchor_point', 'modify_text_layer', 'set_keyframes_batch',
+    'delete_keyframes', 'set_property_value', 'inspect_property_tree'
   ];
   for (const name of layerTargets) {
     it(`${name} advertises and validates either layer selector before IPC`, async () => {
@@ -187,7 +215,8 @@ describe('MCP tool registration and dispatch', () => {
   const colorCases = [
     ['create_path', 'fillColor'], ['create_path', 'strokeColor'],
     ['add_mask', 'color'], ['set_mask_properties', 'color'],
-    ['set_material_options', 'shadowColor'], ['set_light_options', 'color']
+    ['set_material_options', 'shadowColor'], ['set_light_options', 'color'],
+    ['modify_text_layer', 'color'], ['modify_text_layer', 'strokeColor']
   ];
   for (const [name, field] of colorCases) {
     it(`${name}.${field} validates RGB and emits a numeric color array`, async () => {
@@ -300,4 +329,70 @@ describe('MCP tool registration and dispatch', () => {
     assert.equal((await server.call('scale_keyframe_timing', { scale: 0 })).isError, true);
     assert.equal(server.scripts.length, 0);
   });
+
+  it('disables undo groups on read-only, project-lifecycle, and frame-render tools while labeling mutating tools', async () => {
+    const server = createServer();
+
+    for (const [tool, args] of [
+      ['create_project', {}],
+      ['open_project', { path: '/tmp/test.aep' }],
+      ['save_project', { path: '/tmp/test.aep' }],
+      ['close_project', {}],
+      ['render_frame', { time: 0 }],
+      ['render_contact_sheet', { count: 4 }],
+      ['get_project_info', {}],
+      ['get_project_diagnostics', {}],
+      ['list_layers', {}],
+      ['get_layer_info', { layerIndex: 1 }],
+      ['inspect_property_tree', { layerIndex: 1 }],
+      ['set_current_time', { time: 1 }],
+      ['execute_extendscript', { script: 'app.beginUndoGroup("custom"); app.endUndoGroup();' }],
+      ['batch_commands', { operations: [{ tool: 'list_layers', args: {} }, { tool: 'get_comp_report', args: {} }] }]
+    ] as const) {
+      server.undoOptions.length = 0;
+      const res = await server.call(tool, args);
+      assert.equal(res.isError, false, tool);
+      assert.equal(server.undoOptions[0], false, `${tool} should disable host undoGroup`);
+    }
+
+    for (const [tool, args] of [
+      ['add_null_layer', { name: 'Ctrl' }],
+      ['modify_layer', { layerIndex: 1, opacity: 50 }],
+      ['batch_commands', { operations: [{ tool: 'add_null_layer', args: { name: 'A' } }] }]
+    ] as const) {
+      server.undoOptions.length = 0;
+      const res = await server.call(tool, args);
+      assert.equal(res.isError, false, tool);
+      assert.equal(server.undoOptions[0], `AE-MCP: ${tool}`);
+    }
+  });
+
+	it('scales render_contact_sheet IPC timeout with frame count and accurately documents batch_commands rollback semantics', async () => {
+		const server = createServer();
+		const batchDef = server.tools.find(t => t.name === 'batch_commands');
+		assert.ok(batchDef);
+		assert.doesNotMatch(batchDef.description, /atomically/i);
+		assert.match(batchDef.description, /do not roll back earlier edits/i);
+
+		server.timeoutOptions.length = 0;
+		const csRes = await server.call('render_contact_sheet', { count: 24 });
+		assert.equal(csRes.isError, false);
+		assert.ok(
+			typeof server.timeoutOptions[0] === 'number' && server.timeoutOptions[0] >= 390000,
+			`Expected scaled timeout >= 390000ms for 24 frames, got ${server.timeoutOptions[0]}`
+		);
+
+		assert.equal((await server.call('modify_text_layer', { layerIndex: 1, justification: 'FULL_CENTER' })).isError, false);
+		assert.match(server.scripts.at(-1)!, /ParagraphJustification\.FULL_JUSTIFY_LASTLINE_CENTER/);
+		assert.equal((await server.call('modify_text_layer', { layerIndex: 1, justification: 'FULL_JUSTIFY_LASTLINE_RIGHT' })).isError, false);
+		assert.match(server.scripts.at(-1)!, /ParagraphJustification\.FULL_JUSTIFY_LASTLINE_RIGHT/);
+
+		assert.equal((await server.call('set_keyframes_batch', {
+			layerIndex: 1,
+			tracks: [
+				{ property: 'Effects/Checkbox/Checkbox', keyframes: [{ time: 0, value: true }] },
+				{ property: 'Effects/Fill/Color', keyframes: [{ time: 0, value: { r: 1, g: 0.5, b: 0 } }] }
+			]
+		})).isError, false);
+	});
 });

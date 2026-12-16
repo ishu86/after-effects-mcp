@@ -21,6 +21,8 @@ import {
 import { FileCommunicator } from './ae-integration/file-communicator.js';
 import * as generators from './ae-integration/scriptGenerator.js';
 import { createErrorResponse } from './ae-integration/errorHandler.js';
+import { buildContactSheetPng } from './ae-integration/contactSheet.js';
+import { analyzeAudioFile } from './ae-integration/audioAnalyzer.js';
 import { Logger } from './types/mcpTypes.js';
 
 // Create logger
@@ -57,19 +59,115 @@ const FEATHER_SCHEMA = {
   ],
   description: 'Feather in pixels: scalar for both axes, or [x, y]'
 };
+const TEMPORAL_EASE_ITEM_SCHEMA = {
+  type: 'object',
+  properties: {
+    speed: { type: 'number' },
+    influence: { type: 'number', minimum: 0.1, maximum: 100 }
+  }
+};
+const TEMPORAL_EASE_SCHEMA = {
+  anyOf: [
+    TEMPORAL_EASE_ITEM_SCHEMA,
+    { type: 'array', items: TEMPORAL_EASE_ITEM_SCHEMA, minItems: 1, maxItems: 3 }
+  ],
+  description: 'Temporal ease { speed?, influence } or per-dimension array of 1-3 ease objects (influence 0.1-100)'
+};
+const PROPERTY_VALUE_SCHEMA = {
+  anyOf: [
+    { type: 'number' },
+    { type: 'boolean' },
+    { type: 'string' },
+    { type: 'array', items: { type: 'number' } },
+    POSITION_SCHEMA,
+    RGB_SCHEMA
+  ],
+  description: 'Property value: number, boolean, array of numbers, {x,y,z?}, {r,g,b,a?}, or string'
+};
+const KEYFRAME_SPEC_SCHEMA = {
+  type: 'object',
+  properties: {
+    time: { type: 'number', description: 'Time in seconds' },
+    value: PROPERTY_VALUE_SCHEMA,
+    inType: { type: 'string', enum: ['LINEAR', 'BEZIER', 'HOLD'] },
+    outType: { type: 'string', enum: ['LINEAR', 'BEZIER', 'HOLD'] },
+    inEase: TEMPORAL_EASE_SCHEMA,
+    outEase: TEMPORAL_EASE_SCHEMA,
+    spatialLinear: { type: 'boolean', description: 'Zero spatial tangents & disable auto-bezier to prevent curved boomerang motion' },
+    spatialInTangent: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
+    spatialOutTangent: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
+    roving: { type: 'boolean' }
+  },
+  required: ['time', 'value']
+};
 const LAYER_TARGETED_TOOLS = new Set([
   'get_path', 'set_path_keyframes', 'add_shape_operator', 'set_3d_layer',
   'set_material_options', 'set_geometry_options', 'set_camera_options', 'set_light_options',
   'add_mask', 'list_masks', 'get_mask_path', 'set_mask_path', 'set_mask_keyframes',
-  'set_mask_properties', 'delete_mask', 'batch_set_expressions'
+  'set_mask_properties', 'delete_mask', 'batch_set_expressions',
+  'duplicate_layer', 'reorder_layer', 'set_track_matte', 'set_time_remap',
+  'center_anchor_point', 'modify_text_layer', 'set_keyframes_batch',
+  'delete_keyframes', 'set_property_value', 'inspect_property_tree'
 ]);
 const INTEGRATION_TOOLS = new Set([
   ...LAYER_TARGETED_TOOLS, 'create_path', 'add_to_render_queue', 'list_render_queue',
   'list_render_templates', 'set_render_queue_item', 'remove_from_render_queue',
   'control_render', 'queue_in_ame', 'set_comp_renderer', 'get_3d_info',
   'list_project_items', 'set_active_composition', 'set_proxy', 'remove_proxy',
-  'get_current_time', 'set_current_time', 'snap_to_marker', 'get_nearest_marker', 'navigate_markers'
+  'get_current_time', 'set_current_time', 'snap_to_marker', 'get_nearest_marker', 'navigate_markers',
+  'execute_extendscript', 'batch_commands', 'get_project_diagnostics',
+  'render_contact_sheet', 'analyze_audio_beats'
 ]);
+
+// Tools that MUST NOT be wrapped in app.beginUndoGroup() / app.endUndoGroup():
+// 1) Project lifecycle & save/reduce operations that reset or flush AE's undo stack mid-call
+// 2) Frame capture (saveFrameToPng + $.sleep) & native/AME render execution
+// 3) Read-only inspection, diagnostics & audio analysis (0 DOM mutations; opening empty undo groups clears Redo and disrupts tool coalescing)
+// 4) Viewer & playhead-only navigation (not undo-tracked by After Effects)
+export const NO_UNDO_TOOLS = new Set([
+  'create_project', 'open_project', 'save_project', 'close_project',
+  'collect_files', 'reduce_project',
+  'render_frame', 'render_contact_sheet', 'control_render', 'queue_in_ame',
+  'get_project_info', 'list_project_items', 'find_missing_footage',
+  'list_compositions', 'get_composition_info', 'get_comp_report',
+  'list_layers', 'get_layer_info',
+  'get_path', 'get_3d_info',
+  'list_masks', 'get_mask_path',
+  'get_keyframes', 'get_expression', 'list_effects',
+  'get_markers', 'get_current_time', 'get_nearest_marker',
+  'list_render_queue', 'list_render_templates',
+  'inspect_property_tree', 'get_project_diagnostics', 'analyze_audio_beats',
+  'set_active_composition', 'set_current_time', 'snap_to_marker', 'navigate_markers'
+]);
+
+const UNDO_UNSAFE_SCRIPT_PATTERN = /\b(beginUndoGroup|endUndoGroup|newProject|saveFrameToPng|reduceProject|queueInAME)\b|\bapp\.open\s*\(|\bproject\.(close|save)\s*\(|\brenderQueue\.render\s*\(/;
+
+function resolveCommandUndoGroup(toolName: string, params: Record<string, any>): string | false {
+  if (NO_UNDO_TOOLS.has(toolName)) {
+    return false;
+  }
+  if (toolName === 'execute_extendscript') {
+    if (params.undoGroup === false) {
+      return false;
+    }
+    if (typeof params.undoGroup === 'string' && params.undoGroup.trim().length > 0) {
+      return params.undoGroup.trim();
+    }
+    const rawScript = typeof params.script === 'string' ? params.script : '';
+    if (UNDO_UNSAFE_SCRIPT_PATTERN.test(rawScript)) {
+      return false;
+    }
+    return 'AE-MCP: execute_extendscript';
+  }
+  if (toolName === 'batch_commands' && Array.isArray(params.operations) && params.operations.length > 0) {
+    const allReadOnly = params.operations.every((op: any) => op && typeof op.tool === 'string' && NO_UNDO_TOOLS.has(op.tool));
+    if (allReadOnly) {
+      return false;
+    }
+    return 'AE-MCP: batch_commands';
+  }
+  return `AE-MCP: ${toolName}`;
+}
 
 // Tool definitions
 const TOOLS: Array<Tool & { generator: (params: any) => string }> = [
@@ -176,7 +274,7 @@ const TOOLS: Array<Tool & { generator: (params: any) => string }> = [
   },
   {
     name: 'modify_composition',
-    description: 'Modify an existing composition',
+    description: 'Modify an existing composition (dimensions, timing, background color, and motion blur settings)',
     inputSchema: {
       type: 'object',
       properties: {
@@ -187,7 +285,10 @@ const TOOLS: Array<Tool & { generator: (params: any) => string }> = [
         height: { type: 'number', description: 'New height' },
         frameRate: { type: 'number', description: 'New frame rate' },
         duration: { type: 'number', description: 'New duration' },
-        backgroundColor: { type: 'object', description: 'New background color' }
+        backgroundColor: { type: 'object', description: 'New background color' },
+        motionBlur: { type: 'boolean', description: 'Enable or disable composition-level motion blur' },
+        shutterAngle: { type: 'number', description: 'Motion blur shutter angle in degrees (0-720)' },
+        shutterPhase: { type: 'number', description: 'Motion blur shutter phase in degrees (-360 to 360)' }
       }
     },
     generator: generators.generateModifyComposition
@@ -256,14 +357,15 @@ const TOOLS: Array<Tool & { generator: (params: any) => string }> = [
   },
   {
     name: 'get_comp_report',
-    description: 'Full composition report: every layer with geometry, text data, fonts (used vs installed), expressions, keyframes, and animated values sampled over time (at markers by default). Use it to verify the real state of a comp.',
+    description: 'Full composition report: every layer with geometry, text data, fonts (used vs installed), effects, expressions, keyframes, and animated values sampled over time (at markers by default). Use it to verify the real state of a comp.',
     inputSchema: {
       type: 'object',
       properties: {
         compId: { type: 'number', description: 'Composition ID' },
         compName: { type: 'string', description: 'Composition name' },
         sampleTimes: { type: 'array', items: { type: 'number' }, description: 'Times in seconds to sample animated values (default: comp markers, else 5 uniform points)' },
-        textPreview: { type: 'number', description: 'Max characters of text per layer (default 120)' }
+        textPreview: { type: 'number', description: 'Max characters of text per layer (default 120)' },
+        maxKeysPerProp: { type: 'number', description: 'Max keyframes listed per property (default 50)' }
       }
     },
     generator: generators.generateGetCompReport
@@ -396,6 +498,16 @@ const TOOLS: Array<Tool & { generator: (params: any) => string }> = [
         fillColor: { type: 'object', description: 'Fill color (0-1 range)' },
         strokeColor: { type: 'object', description: 'Stroke color (0-1 range)' },
         strokeWidth: { type: 'number' },
+        lineCap: { type: 'string', enum: ['butt', 'round', 'projecting'], description: 'Stroke line cap style' },
+        lineJoin: { type: 'string', enum: ['miter', 'round', 'bevel'], description: 'Stroke line join style' },
+        dashes: {
+          type: 'array',
+          items: { type: 'number', minimum: 0 },
+          minItems: 1,
+          maxItems: 2,
+          description: 'Dashed stroke pattern [dashLength] or [dashLength, gapLength]'
+        },
+        dashOffset: { type: 'number', description: 'Stroke dash offset' },
         position: { type: 'object', description: 'Layer position {x, y}' }
       },
       required: ['vertices']
@@ -1112,7 +1224,7 @@ const TOOLS: Array<Tool & { generator: (params: any) => string }> = [
   },
   {
     name: 'modify_layer',
-    description: 'Modify layer properties',
+    description: 'Modify layer switches, timing, parenting, transform, audio, motion blur, dimensions separation, and auto-orient',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1122,17 +1234,25 @@ const TOOLS: Array<Tool & { generator: (params: any) => string }> = [
         layerName: { type: 'string' },
         name: { type: 'string' },
         enabled: { type: 'boolean' },
+        audioEnabled: { type: 'boolean', description: 'Enable or mute audio on this layer' },
         solo: { type: 'boolean' },
         shy: { type: 'boolean' },
         locked: { type: 'boolean' },
+        motionBlur: { type: 'boolean', description: 'Enable or disable per-layer motion blur' },
+        guideLayer: { type: 'boolean', description: 'Mark layer as guide layer (excluded from renders)' },
+        timeRemapEnabled: { type: 'boolean', description: 'Enable or disable Time Remapping' },
+        dimensionsSeparated: { type: 'boolean', description: 'Separate Position into independent X/Y(/Z) properties' },
+        autoOrient: { type: 'string', enum: ['off', 'alongPath', 'cameraOrPointOfInterest', 'charactersTowardCamera'] },
+        label: { type: 'number', description: 'Layer label color index (0-16)' },
         inPoint: { type: 'number' },
         outPoint: { type: 'number' },
         startTime: { type: 'number' },
         stretch: { type: 'number' },
         blendMode: { type: 'string' },
-        parent: { type: 'number' },
+        parent: { type: 'number', description: 'Parent layer index (0 or null to unparent)' },
         is3D: { type: 'boolean' },
         collapseTransformation: { type: 'boolean', description: 'Collapse Transformations / Continuously Rasterize. On a precomp layer, effects then render in this comp\'s space instead of being clipped to the precomp\'s bounds. Not available on raster footage.' },
+        anchorPoint: { description: 'Anchor point {x, y, z?} or [x, y, z?]' },
         position: { type: 'object' },
         scale: { type: 'array', items: { type: 'number' } },
         rotation: { type: 'number' },
@@ -1250,8 +1370,12 @@ const TOOLS: Array<Tool & { generator: (params: any) => string }> = [
         },
         inType: { type: 'string', enum: ['LINEAR', 'BEZIER', 'HOLD'] },
         outType: { type: 'string', enum: ['LINEAR', 'BEZIER', 'HOLD'] },
-        inEase: { type: 'object', properties: { speed: { type: 'number' }, influence: { type: 'number' } } },
-        outEase: { type: 'object', properties: { speed: { type: 'number' }, influence: { type: 'number' } } }
+        inEase: TEMPORAL_EASE_SCHEMA,
+        outEase: TEMPORAL_EASE_SCHEMA,
+        spatialLinear: { type: 'boolean', description: 'Zero spatial tangents and disable auto-bezier to prevent boomerang drift on Position' },
+        spatialInTangent: { type: 'array', items: { type: 'number' }, description: 'Spatial incoming tangent [dx, dy, dz?]' },
+        spatialOutTangent: { type: 'array', items: { type: 'number' }, description: 'Spatial outgoing tangent [dx, dy, dz?]' },
+        roving: { type: 'boolean', description: 'Enable or disable roving across time for intermediate spatial keyframes' }
       },
       required: ['property', 'time', 'value']
     },
@@ -1259,7 +1383,7 @@ const TOOLS: Array<Tool & { generator: (params: any) => string }> = [
   },
   {
     name: 'apply_easy_ease',
-    description: 'Apply easy ease to keyframes',
+    description: 'Apply easy ease to keyframes with configurable curve influence',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1269,7 +1393,8 @@ const TOOLS: Array<Tool & { generator: (params: any) => string }> = [
         layerName: { type: 'string' },
         property: { type: 'string' },
         keyframeIndex: { type: 'number', description: 'Specific keyframe (optional, applies to all if omitted)' },
-        type: { type: 'string', enum: ['IN', 'OUT', 'BOTH'] }
+        type: { type: 'string', enum: ['IN', 'OUT', 'BOTH'] },
+        influence: { type: 'number', description: 'Ease influence percent 0.1-100 (default 33.333)' }
       },
       required: ['property']
     },
@@ -1641,14 +1766,15 @@ const TOOLS: Array<Tool & { generator: (params: any) => string }> = [
   },
   {
     name: 'list_effects',
-    description: 'List all effects on a layer',
+    description: 'List all effects on a layer, including each effect\'s parameter names, matchNames, current values, keyframe counts, and expression errors',
     inputSchema: {
       type: 'object',
       properties: {
         compId: { type: 'number' },
         compName: { type: 'string' },
         layerIndex: { type: 'number' },
-        layerName: { type: 'string' }
+        layerName: { type: 'string' },
+        includeParameters: { type: 'boolean', description: 'Include parameter details for each effect (default true)' }
       }
     },
     generator: generators.generateListEffects
@@ -1918,6 +2044,353 @@ const TOOLS: Array<Tool & { generator: (params: any) => string }> = [
       required: ['start', 'duration']
     },
     generator: generators.generateSetWorkArea
+  },
+
+  // ============================================
+  // ADVANCED LAYER, BATCH, INTROSPECTION & MULTIMODAL TOOLS
+  // ============================================
+  {
+    name: 'duplicate_layer',
+    description: 'Duplicate a layer one or more times in one step, optionally staggering startTime, position, scale, rotation, and opacity across copies',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        compId: { type: 'number' },
+        compName: { type: 'string' },
+        layerIndex: { type: 'number' },
+        layerName: { type: 'string' },
+        count: { type: 'integer', minimum: 1, maximum: 100, description: 'Number of copies to create (default 1)' },
+        newName: { type: 'string', description: 'Base name for duplicated layer(s)' },
+        timeOffset: { type: 'number', description: 'Seconds added per copy (copy k gets +k*timeOffset)' },
+        positionOffset: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3, description: '[dx, dy, dz?] added per copy' },
+        scaleOffset: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3, description: '[dsx, dsy, dsz?] added per copy' },
+        rotationOffset: { type: 'number', description: 'Degrees added per copy' },
+        opacityDelta: { type: 'number', description: 'Opacity delta per copy (e.g. -15)' },
+        placeBelowOriginal: { type: 'boolean', description: 'Stack copies below the source layer instead of above' }
+      }
+    },
+    generator: generators.generateDuplicateLayer
+  },
+  {
+    name: 'reorder_layer',
+    description: 'Move a layer in the composition stack (to top, bottom, before/after another layer, or to an exact 1-based targetIndex)',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        compId: { type: 'number' },
+        compName: { type: 'string' },
+        layerIndex: { type: 'number' },
+        layerName: { type: 'string' },
+        position: { type: 'string', enum: ['top', 'bottom', 'before', 'after'], description: 'Relative move target' },
+        targetLayerIndex: { type: 'integer', minimum: 1, description: 'Reference layer index when position is before/after' },
+        targetLayerName: { type: 'string', description: 'Reference layer name when position is before/after' },
+        targetIndex: { type: 'integer', minimum: 1, description: 'Exact 1-based destination layer stack index' }
+      }
+    },
+    generator: generators.generateReorderLayer
+  },
+  {
+    name: 'set_track_matte',
+    description: 'Configure or remove a Track Matte on a layer (Alpha, Alpha Inverted, Luma, Luma Inverted, or none). Uses AE 2023+ arbitrary-layer setTrackMatte with automatic legacy fallback.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        compId: { type: 'number' },
+        compName: { type: 'string' },
+        layerIndex: { type: 'number' },
+        layerName: { type: 'string' },
+        mode: { type: 'string', enum: ['none', 'alpha', 'alphaInverted', 'luma', 'lumaInverted'] },
+        matteLayerIndex: { type: 'integer', minimum: 1, description: 'Matte source layer index (required unless mode is none)' },
+        matteLayerName: { type: 'string', description: 'Matte source layer name (required unless mode is none)' },
+        hideMatteLayer: { type: 'boolean', description: 'Disable visibility of the matte layer (default true)' }
+      },
+      required: ['mode']
+    },
+    generator: generators.generateSetTrackMatte
+  },
+  {
+    name: 'set_time_remap',
+    description: 'Enable or disable Time Remapping on a precomp/video/audio layer and optionally write speed-ramp or HOLD freeze-frame keyframes',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        compId: { type: 'number' },
+        compName: { type: 'string' },
+        layerIndex: { type: 'number' },
+        layerName: { type: 'string' },
+        enabled: { type: 'boolean' },
+        clearDefaultKeys: { type: 'boolean', description: 'Remove AE\'s auto-created start/end time remap keys when writing custom keyframes (default true)' },
+        keyframes: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              time: { type: 'number', description: 'Comp time in seconds' },
+              sourceTime: { type: 'number', description: 'Mapped source time in seconds' },
+              inType: { type: 'string', enum: ['LINEAR', 'BEZIER', 'HOLD'] },
+              outType: { type: 'string', enum: ['LINEAR', 'BEZIER', 'HOLD'] }
+            },
+            required: ['time', 'sourceTime']
+          }
+        }
+      },
+      required: ['enabled']
+    },
+    generator: generators.generateSetTimeRemap
+  },
+  {
+    name: 'center_anchor_point',
+    description: 'Align a layer\'s Anchor Point to its visual bounds (sourceRectAtTime: center, corners, or edges) while compensating Position for scale and rotation so the layer does not visually jump',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        compId: { type: 'number' },
+        compName: { type: 'string' },
+        layerIndex: { type: 'number' },
+        layerName: { type: 'string' },
+        alignment: {
+          type: 'string',
+          enum: ['center', 'topLeft', 'topCenter', 'topRight', 'middleLeft', 'middleRight', 'bottomLeft', 'bottomCenter', 'bottomRight'],
+          description: 'Target anchor alignment on layer bounds (default center)'
+        },
+        evalTime: { type: 'number', description: 'Time in seconds at which to measure bounds (default comp playhead)' },
+        includeExtents: { type: 'boolean', description: 'Include stroke/effect extents in bounds calculation (default false)' }
+      }
+    },
+    generator: generators.generateCenterAnchorPoint
+  },
+  {
+    name: 'modify_text_layer',
+    description: 'Update text string, font, size, fill/stroke colors, justification, tracking, leading, or faux styles on an existing text layer without recreating it',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        compId: { type: 'number' },
+        compName: { type: 'string' },
+        layerIndex: { type: 'number' },
+        layerName: { type: 'string' },
+        text: { type: 'string' },
+        fontSize: { type: 'number', minimum: 0.1 },
+        fontFamily: { type: 'string', description: 'PostScript font name (e.g. "Arial-BoldMT")' },
+        color: { type: 'object', description: 'Fill RGB color (0-1 range)' },
+        applyFill: { type: 'boolean' },
+        strokeColor: { type: 'object', description: 'Stroke RGB color (0-1 range)' },
+        strokeWidth: { type: 'number', minimum: 0 },
+        applyStroke: { type: 'boolean' },
+        strokeOverFill: { type: 'boolean' },
+        justification: {
+          type: 'string',
+          enum: [
+            'LEFT', 'CENTER', 'RIGHT',
+            'FULL_LEFT', 'FULL_CENTER', 'FULL_RIGHT', 'FULL',
+            'FULL_JUSTIFY_LASTLINE_LEFT', 'FULL_JUSTIFY_LASTLINE_CENTER',
+            'FULL_JUSTIFY_LASTLINE_RIGHT', 'FULL_JUSTIFY_LASTLINE_FULL'
+          ]
+        },
+        tracking: { type: 'number' },
+        leading: { type: 'number' },
+        baselineShift: { type: 'number' },
+        fauxBold: { type: 'boolean' },
+        fauxItalic: { type: 'boolean' },
+        allCaps: { type: 'boolean' }
+      }
+    },
+    generator: generators.generateModifyTextLayer
+  },
+  {
+    name: 'set_keyframes_batch',
+    description: 'Write multiple keyframes across one or several properties on a layer in a single IPC call and single Undo Group, with full temporal ease, spatial tangent, and anti-boomerang support',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        compId: { type: 'number' },
+        compName: { type: 'string' },
+        layerIndex: { type: 'number' },
+        layerName: { type: 'string' },
+        property: { type: 'string', description: 'Single-track mode: property alias or slash-separated path' },
+        spatialLinear: { type: 'boolean', description: 'Default spatialLinear for single-track keyframes' },
+        clearExisting: { type: 'boolean', description: 'Remove existing keyframes on the property before writing' },
+        keyframes: { type: 'array', items: KEYFRAME_SPEC_SCHEMA, minItems: 1 },
+        tracks: {
+          type: 'array',
+          minItems: 1,
+          description: 'Multi-track mode: animate multiple properties on the layer in one call',
+          items: {
+            type: 'object',
+            properties: {
+              property: { type: 'string' },
+              spatialLinear: { type: 'boolean' },
+              clearExisting: { type: 'boolean' },
+              keyframes: { type: 'array', items: KEYFRAME_SPEC_SCHEMA, minItems: 1 }
+            },
+            required: ['property', 'keyframes']
+          }
+        }
+      }
+    },
+    generator: generators.generateSetKeyframesBatch
+  },
+  {
+    name: 'delete_keyframes',
+    description: 'Delete specific keyframes (by 1-based indices, nearest time, or timeRange) or clear all keyframes on a property',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        compId: { type: 'number' },
+        compName: { type: 'string' },
+        layerIndex: { type: 'number' },
+        layerName: { type: 'string' },
+        property: { type: 'string' },
+        all: { type: 'boolean', description: 'Remove all keyframes from the property' },
+        keyframeIndices: { type: 'array', items: { type: 'integer', minimum: 1 }, minItems: 1 },
+        time: { type: 'number', description: 'Remove keyframe at this timestamp (within half a frame)' },
+        timeRange: {
+          type: 'object',
+          properties: { start: { type: 'number' }, end: { type: 'number' } },
+          required: ['start', 'end']
+        }
+      },
+      required: ['property']
+    },
+    generator: generators.generateDeleteKeyframes
+  },
+  {
+    name: 'set_property_value',
+    description: 'Set a static value on any property path (Transform, Effects, Shape Contents, Masks, Material, Text, etc.) without creating unwanted keyframes',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        compId: { type: 'number' },
+        compName: { type: 'string' },
+        layerIndex: { type: 'number' },
+        layerName: { type: 'string' },
+        property: { type: 'string', description: 'Property alias or slash-separated display/matchName path (see inspect_property_tree)' },
+        value: PROPERTY_VALUE_SCHEMA
+      },
+      required: ['property', 'value']
+    },
+    generator: generators.generateSetPropertyValue
+  },
+  {
+    name: 'execute_extendscript',
+    description: 'Execute custom ES3-compatible ExtendScript inside After Effects\' dialog-suppressed host environment and return any JSON-serializable result. Supports top-level return statements.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        script: {
+          type: 'string',
+          minLength: 1,
+          pattern: '\\S',
+          description: 'ES3 ExtendScript code (use var/function, no let/const/arrow functions). Return a JSON-serializable value.'
+        },
+        undoGroup: {
+          anyOf: [{ type: 'boolean' }, { type: 'string', minLength: 1 }],
+          description: 'Pass false for read-only/project-opening scripts, or a custom Undo label string'
+        }
+      },
+      required: ['script']
+    },
+    generator: generators.generateExecuteExtendscript
+  },
+  {
+    name: 'batch_commands',
+    description: 'Execute up to 200 AE-MCP tool operations in order in a single IPC round-trip and single After Effects Undo Group. Failed steps do not roll back earlier edits. Check the returned results before retrying.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        operations: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 200,
+          description: 'Ordered list of { tool, args } operations to execute',
+          items: {
+            type: 'object',
+            properties: {
+              tool: { type: 'string', minLength: 1 },
+              args: { type: 'object' }
+            },
+            required: ['tool']
+          }
+        },
+        stopOnError: { type: 'boolean', description: 'Stop executing remaining operations if a step fails (default true)' }
+      },
+      required: ['operations']
+    },
+    generator: generators.generateBatchCommands
+  },
+  {
+    name: 'inspect_property_tree',
+    description: 'Recursively inspect a layer\'s property hierarchy (Effects, Contents, Transform, Masks, Text, Geometry, Material) returning both display paths and universal ADBE matchPaths',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        compId: { type: 'number' },
+        compName: { type: 'string' },
+        layerIndex: { type: 'number' },
+        layerName: { type: 'string' },
+        rootPath: { type: 'string', description: 'Optional slash-separated starting group path (e.g. "ADBE Root Vectors Group" or "Effects")' },
+        maxDepth: { type: 'integer', minimum: 1, maximum: 8, description: 'Maximum recursion depth (default 4)' },
+        includeValues: { type: 'boolean', description: 'Read current property values (default true)' }
+      }
+    },
+    generator: generators.generateInspectPropertyTree
+  },
+  {
+    name: 'get_project_diagnostics',
+    description: 'Audit the entire After Effects project in one call: composition/precomp dependency DAG, root deliverable comps, all expression errors, active/muted audio tracks, and missing footage',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        includeCompGraph: { type: 'boolean', description: 'Include composition list, rootComps, and precomp dependency edges (default true)' },
+        includeExpressionErrors: { type: 'boolean', description: 'Scan all layers/properties for expression errors (default true)' },
+        includeAudioAudit: { type: 'boolean', description: 'List every audio-capable layer and whether audioEnabled is on (default true)' },
+        includeMissingAssets: { type: 'boolean', description: 'List missing footage items and where they are used (default true)' }
+      }
+    },
+    generator: generators.generateGetProjectDiagnostics
+  },
+  {
+    name: 'render_contact_sheet',
+    description: 'Render multiple frames across a composition\'s timeline and stitch them into a single grid PNG with burnt-in timestamp and frame-number HUD badges for fast visual motion review',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        compId: { type: 'number' },
+        compName: { type: 'string' },
+        times: { type: 'array', items: { type: 'number' }, minItems: 1, maxItems: 24, description: 'Explicit timestamps in seconds (overrides count/startTime/endTime)' },
+        count: { type: 'integer', minimum: 2, maximum: 24, description: 'Number of uniform frames to sample (default 6)' },
+        startTime: { type: 'number', description: 'Start of sample range in seconds (default workAreaStart)' },
+        endTime: { type: 'number', description: 'End of sample range in seconds (default workArea end)' },
+        columns: { type: 'integer', minimum: 1, maximum: 8, description: 'Grid columns (default 3)' },
+        tileWidth: { type: 'integer', minimum: 120, maximum: 1920, description: 'Width of each frame tile in pixels (default 480)' },
+        outputDir: { type: 'string', description: 'Directory to write the stitched contact sheet PNG' },
+        fileName: { type: 'string', description: 'Output PNG filename' },
+        keepFrames: { type: 'boolean', description: 'Keep individual raw frame PNGs on disk (default false)' }
+      }
+    },
+    generator: generators.generateRenderContactSheet
+  },
+  {
+    name: 'analyze_audio_beats',
+    description: 'Analyze an audio layer, project footage item, or WAV/media file to extract transient beat peaks (mapped to composition time), estimated BPM, and an RMS loudness envelope',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        compId: { type: 'number' },
+        compName: { type: 'string' },
+        layerIndex: { type: 'number', description: 'Audio/AV layer index in composition (maps source beats through startTime & stretch)' },
+        layerName: { type: 'string', description: 'Audio/AV layer name in composition' },
+        itemId: { type: 'number', description: 'Project footage item ID' },
+        itemName: { type: 'string', description: 'Project footage item name' },
+        audioPath: { type: 'string', description: 'Direct path to a .wav (or ffmpeg-decodable audio/video) file on disk' },
+        startTime: { type: 'number', description: 'Minimum composition time in seconds to return peaks for' },
+        endTime: { type: 'number', description: 'Maximum composition time in seconds to return peaks for' },
+        maxPeaks: { type: 'integer', minimum: 1, maximum: 500, description: 'Maximum number of beat peaks to return (default 40)' },
+        minPeakDistanceSec: { type: 'number', minimum: 0.04, description: 'Minimum spacing between detected beats in seconds (default 0.18)' },
+        sensitivity: { type: 'number', minimum: 0.1, maximum: 5, description: 'Adaptive onset threshold multiplier: lower = more beats, higher = only strongest hits (default 1.4)' }
+      }
+    },
+    generator: generators.generateAnalyzeAudioBeats
   }
 ];
 
@@ -1951,6 +2424,31 @@ for (const tool of TOOLS) {
   }
   if (tool.name === 'set_material_options') properties.shadowColor = RGB_SCHEMA;
   if (tool.name === 'set_light_options') properties.color = RGB_SCHEMA;
+  if (tool.name === 'modify_text_layer') {
+    properties.color = RGB_SCHEMA;
+    properties.strokeColor = RGB_SCHEMA;
+  }
+  if (tool.name === 'reorder_layer') {
+    properties.targetLayerIndex = POSITIVE_INDEX_SCHEMA;
+    properties.targetLayerName = NONEMPTY_NAME_SCHEMA;
+    properties.targetIndex = POSITIVE_INDEX_SCHEMA;
+  }
+  if (tool.name === 'set_track_matte') {
+    properties.matteLayerIndex = POSITIVE_INDEX_SCHEMA;
+    properties.matteLayerName = NONEMPTY_NAME_SCHEMA;
+  }
+  if (tool.name === 'analyze_audio_beats') {
+    properties.itemId = POSITIVE_INDEX_SCHEMA;
+    properties.itemName = NONEMPTY_NAME_SCHEMA;
+    properties.audioPath = NONEMPTY_NAME_SCHEMA;
+    schema.anyOf = [
+      { required: ['audioPath'] },
+      { required: ['itemId'] },
+      { required: ['itemName'] },
+      { required: ['layerIndex'] },
+      { required: ['layerName'] }
+    ];
+  }
   inputValidators.set(tool.name, schemaValidator.getValidator(schema));
 }
 
@@ -2017,9 +2515,25 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     // Generate the script only after input validation.
     const script = tool.generator(params);
+    const undoGroup = resolveCommandUndoGroup(name, params as Record<string, any>);
+    let timeoutMs: number | undefined;
+    if (name === 'render_contact_sheet') {
+      const p = params as Record<string, any>;
+      const nFrames = Array.isArray(p.times)
+        ? p.times.length
+        : Math.max(2, Math.min(24, Math.round(typeof p.count === 'number' ? p.count : 6)));
+      timeoutMs = Math.max(60000, nFrames * 16000 + 15000);
+    }
 
     // Execute in After Effects
-    const result = await communicator.executeScript(script);
+    const result = await communicator.executeScript(script, { undoGroup, timeoutMs });
+
+    // Host-side multimodal stitching & audio DSP post-processing
+    if (name === 'render_contact_sheet' && result.success && result.data && Array.isArray((result.data as any).frames)) {
+      result.data = buildContactSheetPng(result.data as any, params as any);
+    } else if (name === 'analyze_audio_beats' && result.success && result.data && typeof (result.data as any).audioPath === 'string') {
+      result.data = analyzeAudioFile(result.data as any, params as any);
+    }
 
     return {
       content: [
@@ -2087,7 +2601,7 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
       };
     }
 
-    const result = await communicator.executeScript(script);
+    const result = await communicator.executeScript(script, { undoGroup: false });
 
     return {
       contents: [

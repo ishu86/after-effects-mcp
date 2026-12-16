@@ -1,3 +1,11 @@
+/**
+ * AE-MCP Background Listener & CEP Event Bridge
+ *
+ * Runs inside the hidden com.aemcp.background extension on After Effects startup
+ * so commands work without opening the status panel. Uses Node fs to check for
+ * pending .json files with zero evalScript calls to After Effects while idle.
+ */
+
 var BRIDGE_EVENTS = {
   start: 'com.aemcp.bridge.start',
   stop: 'com.aemcp.bridge.stop',
@@ -7,7 +15,9 @@ var BRIDGE_EVENTS = {
 
 var COMMAND_CHECK_INTERVAL_MS = 100;
 var INIT_RETRY_TICKS = 10;
-var COMMAND_FILE_PATTERN = /\.json$/;
+var STUCK_FILE_MAX_ATTEMPTS = 3;
+var EVAL_SAFETY_TIMEOUT_MS = 420000;
+var COMMAND_FILE_PATTERN = /\.json$/i;
 
 function parseHostResult(result) {
   try {
@@ -30,20 +40,51 @@ function createBridge(csInterface, fileSystem, scheduleRepeating) {
     starting: false,
     busy: false,
     folder: null,
+    aeVersion: null,
+    project: null,
     processedCount: 0,
     lastError: null,
     ticksUntilInitRetry: 0,
     timer: null
   };
+  var stuckFileAttempts = {};
 
-  function hasPendingCommands() {
-    if (!fileSystem || !state.folder) return true;
+  function evalWithSafety(script, callback) {
+    var settled = false;
+    var safetyTimer = null;
+    if (typeof setTimeout === 'function') {
+      safetyTimer = setTimeout(function () {
+        if (!settled) {
+          settled = true;
+          callback('{"error":"evalScript safety timeout"}');
+        }
+      }, EVAL_SAFETY_TIMEOUT_MS);
+    }
+
+    csInterface.evalScript(script, function (result) {
+      if (settled) return;
+      settled = true;
+      if (safetyTimer !== null && typeof clearTimeout === 'function') {
+        clearTimeout(safetyTimer);
+      }
+      callback(result);
+    });
+  }
+
+  function listWaitingCommands() {
+    if (!fileSystem || !state.folder) return { skipHost: false, files: null };
     try {
-      return fileSystem.readdirSync(state.folder).some(function (name) {
-        return COMMAND_FILE_PATTERN.test(name);
-      });
+      var names = fileSystem.readdirSync(state.folder);
+      var pending = [];
+      for (var i = 0; i < names.length; i++) {
+        var name = names[i];
+        if (COMMAND_FILE_PATTERN.test(name) && (stuckFileAttempts[name] || 0) < STUCK_FILE_MAX_ATTEMPTS) {
+          pending.push(name);
+        }
+      }
+      return { skipHost: pending.length === 0, files: pending };
     } catch (e) {
-      return true;
+      return { skipHost: false, files: null };
     }
   }
 
@@ -52,6 +93,8 @@ function createBridge(csInterface, fileSystem, scheduleRepeating) {
     event.data = JSON.stringify({
       running: state.running,
       folder: state.folder,
+      aeVersion: state.aeVersion,
+      project: state.project,
       processedCount: state.processedCount,
       lastError: state.lastError,
       idleChecksSkipHost: !!fileSystem
@@ -61,7 +104,7 @@ function createBridge(csInterface, fileSystem, scheduleRepeating) {
 
   function initializeHost() {
     state.starting = true;
-    csInterface.evalScript('initMCP()', function (result) {
+    evalWithSafety('initMCP()', function (result) {
       state.starting = false;
       var data = parseHostResult(result);
       if (!data || !data.success) {
@@ -71,15 +114,17 @@ function createBridge(csInterface, fileSystem, scheduleRepeating) {
         return;
       }
       state.folder = data.folder;
+      if (data.aeVersion) state.aeVersion = data.aeVersion;
+      if (data.project) state.project = data.project;
       state.running = state.wanted;
       state.lastError = null;
       publishStatus();
     });
   }
 
-  function processWaitingCommands() {
+  function processWaitingCommands(candidateFiles) {
     state.busy = true;
-    csInterface.evalScript('processCommands()', function (result) {
+    evalWithSafety('processCommands()', function (result) {
       state.busy = false;
       var data = parseHostResult(result);
       if (!data) {
@@ -87,10 +132,26 @@ function createBridge(csInterface, fileSystem, scheduleRepeating) {
         publishStatus();
         return;
       }
+      if (data.aeVersion) state.aeVersion = data.aeVersion;
+      if (data.project) state.project = data.project;
+
       if (data.processed > 0) {
         state.processedCount += data.processed;
         state.lastError = null;
+        stuckFileAttempts = {};
         publishStatus();
+      } else if (data.processed === 0 && !data.hasMore && candidateFiles && candidateFiles.length > 0 && fileSystem && state.folder) {
+        // Quarantine undeletable/already-processed .json files so we never loop evalScript while idle
+        for (var i = 0; i < candidateFiles.length; i++) {
+          var fname = candidateFiles[i];
+          var tries = (stuckFileAttempts[fname] || 0) + 1;
+          stuckFileAttempts[fname] = tries;
+          if (tries >= STUCK_FILE_MAX_ATTEMPTS && typeof fileSystem.unlinkSync === 'function') {
+            try {
+              fileSystem.unlinkSync(state.folder + '/' + fname);
+            } catch (eUnlink) {}
+          }
+        }
       }
     });
   }
@@ -102,11 +163,15 @@ function createBridge(csInterface, fileSystem, scheduleRepeating) {
       if (state.ticksUntilInitRetry <= 0) initializeHost();
       return;
     }
-    if (hasPendingCommands()) processWaitingCommands();
+    var check = listWaitingCommands();
+    if (!check.skipHost) {
+      processWaitingCommands(check.files);
+    }
   }
 
   function start() {
     state.wanted = true;
+    stuckFileAttempts = {};
     if (!state.timer) state.timer = scheduleRepeating(tick, COMMAND_CHECK_INTERVAL_MS);
     if (state.running || state.starting) {
       publishStatus();
@@ -130,8 +195,8 @@ function createBridge(csInterface, fileSystem, scheduleRepeating) {
 
 function loadNodeFileSystem() {
   try {
+    if (typeof cep_node !== 'undefined' && cep_node && cep_node.require) return cep_node.require('fs');
     if (typeof require === 'function') return require('fs');
-    if (typeof cep_node !== 'undefined' && cep_node.require) return cep_node.require('fs');
   } catch (e) {}
   return null;
 }

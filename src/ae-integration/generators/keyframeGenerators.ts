@@ -56,8 +56,118 @@ export function generateSetKeyframe(params: {
   return wrapInUndoGroup(script, 'Set Keyframe');
 }
 
+export interface KeyframeSpec {
+	time: number;
+	value: number | boolean | number[] | string | { x: number; y: number; z?: number } | { r: number; g: number; b: number; a?: number };
+	inType?: string;
+	outType?: string;
+	inEase?: { speed?: number; influence: number } | Array<{ speed?: number; influence: number }>;
+	outEase?: { speed?: number; influence: number } | Array<{ speed?: number; influence: number }>;
+	spatialLinear?: boolean;
+	spatialInTangent?: number[];
+	spatialOutTangent?: number[];
+	roving?: boolean;
+}
+
+function emitSpatialAndTemporalKeySettings(keyIndexExpr: string, spec: {
+  inType?: string;
+  outType?: string;
+  inEase?: { speed?: number; influence: number } | Array<{ speed?: number; influence: number }>;
+  outEase?: { speed?: number; influence: number } | Array<{ speed?: number; influence: number }>;
+  spatialLinear?: boolean;
+  spatialInTangent?: number[];
+  spatialOutTangent?: number[];
+  roving?: boolean;
+}, varSuffix = ''): string {
+  let script = '';
+
+  // Set interpolation types first (defaulting eased sides to BEZIER)
+  if (spec.inType || spec.outType || spec.inEase || spec.outEase) {
+    const inExpr = spec.inType
+      ? generateInterpolationType(spec.inType)
+      : (spec.inEase ? 'KeyframeInterpolationType.BEZIER' : 'prop.keyInInterpolationType(' + keyIndexExpr + ')');
+    const outExpr = spec.outType
+      ? generateInterpolationType(spec.outType)
+      : (spec.outEase ? 'KeyframeInterpolationType.BEZIER' : 'prop.keyOutInterpolationType(' + keyIndexExpr + ')');
+    script += 'prop.setInterpolationTypeAtKey(' + keyIndexExpr + ', ' + inExpr + ', ' + outExpr + ');\n';
+  }
+
+  // Set temporal ease using the property's actual ease dimension count
+  // (Spatial Position has length 1, whereas Scale has length 3 even on 2D layers)
+  if (spec.inEase || spec.outEase) {
+    const curIn = 'curInEase' + varSuffix;
+    const curOut = 'curOutEase' + varSuffix;
+    const nDims = 'numDims' + varSuffix;
+    const inArr = 'inEaseArr' + varSuffix;
+    const outArr = 'outEaseArr' + varSuffix;
+    script += 'var ' + curIn + ' = prop.keyInTemporalEase(' + keyIndexExpr + ');\n';
+    script += 'var ' + curOut + ' = prop.keyOutTemporalEase(' + keyIndexExpr + ');\n';
+    script += 'var ' + nDims + ' = (' + curIn + ' && ' + curIn + '.length > 0) ? ' + curIn + '.length : 1;\n';
+    script += 'var ' + inArr + ' = [];\n';
+    script += 'var ' + outArr + ' = [];\n';
+
+    if (Array.isArray(spec.inEase)) {
+      script += 'var specIn' + varSuffix + ' = [' + spec.inEase.map(e => 'new KeyframeEase(' + (e.speed ?? 0) + ', ' + Math.max(0.1, Math.min(100, e.influence)) + ')').join(', ') + '];\n';
+    }
+    if (Array.isArray(spec.outEase)) {
+      script += 'var specOut' + varSuffix + ' = [' + spec.outEase.map(e => 'new KeyframeEase(' + (e.speed ?? 0) + ', ' + Math.max(0.1, Math.min(100, e.influence)) + ')').join(', ') + '];\n';
+    }
+
+    script += 'for (var d = 0; d < ' + nDims + '; d++) {\n';
+    if (Array.isArray(spec.inEase)) {
+      script += '  ' + inArr + '.push(specIn' + varSuffix + '[d < specIn' + varSuffix + '.length ? d : specIn' + varSuffix + '.length - 1]);\n';
+    } else if (spec.inEase) {
+      const inf = Math.max(0.1, Math.min(100, spec.inEase.influence));
+      script += '  ' + inArr + '.push(new KeyframeEase(' + (spec.inEase.speed ?? 0) + ', ' + inf + '));\n';
+    } else {
+      script += '  ' + inArr + '.push((' + curIn + ' && ' + curIn + '[d]) ? ' + curIn + '[d] : new KeyframeEase(0, 33.33));\n';
+    }
+
+    if (Array.isArray(spec.outEase)) {
+      script += '  ' + outArr + '.push(specOut' + varSuffix + '[d < specOut' + varSuffix + '.length ? d : specOut' + varSuffix + '.length - 1]);\n';
+    } else if (spec.outEase) {
+      const inf = Math.max(0.1, Math.min(100, spec.outEase.influence));
+      script += '  ' + outArr + '.push(new KeyframeEase(' + (spec.outEase.speed ?? 0) + ', ' + inf + '));\n';
+    } else {
+      script += '  ' + outArr + '.push((' + curOut + ' && ' + curOut + '[d]) ? ' + curOut + '[d] : new KeyframeEase(0, 33.33));\n';
+    }
+    script += '}\n';
+    script += 'prop.setTemporalEaseAtKey(' + keyIndexExpr + ', ' + inArr + ', ' + outArr + ');\n';
+    // Re-apply explicit HOLD or non-eased side interpolation if setTemporalEaseAtKey flipped both sides to BEZIER
+    if (spec.inType === 'HOLD' || spec.outType === 'HOLD' || (spec.inType === 'LINEAR' && !spec.inEase) || (spec.outType === 'LINEAR' && !spec.outEase)) {
+      const inT = spec.inType || 'BEZIER';
+      const outT = spec.outType || 'BEZIER';
+      script += 'prop.setInterpolationTypeAtKey(' + keyIndexExpr + ', ' + generateInterpolationType(inT) + ', ' + generateInterpolationType(outT) + ');\n';
+    }
+  }
+
+  // Spatial tangents / anti-boomerang linear spatial path
+  if (spec.spatialLinear) {
+    script += 'if (prop.isSpatial) {\n';
+    script += '  prop.setSpatialAutoBezierAtKey(' + keyIndexExpr + ', false);\n';
+    script += '  prop.setSpatialContinuousAtKey(' + keyIndexExpr + ', false);\n';
+    script += '  var curSp' + varSuffix + ' = prop.keyInSpatialTangent(' + keyIndexExpr + ');\n';
+    script += '  var zTan' + varSuffix + ' = (curSp' + varSuffix + ' && curSp' + varSuffix + '.length === 3) ? [0, 0, 0] : [0, 0];\n';
+    script += '  prop.setSpatialTangentsAtKey(' + keyIndexExpr + ', zTan' + varSuffix + ', zTan' + varSuffix + ');\n';
+    script += '}\n';
+  } else if (spec.spatialInTangent || spec.spatialOutTangent) {
+    script += 'if (prop.isSpatial) {\n';
+    script += '  prop.setSpatialAutoBezierAtKey(' + keyIndexExpr + ', false);\n';
+    const inTanExpr = spec.spatialInTangent ? arrayToES3(spec.spatialInTangent) : 'prop.keyInSpatialTangent(' + keyIndexExpr + ')';
+    const outTanExpr = spec.spatialOutTangent ? arrayToES3(spec.spatialOutTangent) : 'prop.keyOutSpatialTangent(' + keyIndexExpr + ')';
+    script += '  prop.setSpatialTangentsAtKey(' + keyIndexExpr + ', ' + inTanExpr + ', ' + outTanExpr + ');\n';
+    script += '}\n';
+  }
+
+  if (spec.roving !== undefined) {
+    script += 'if (prop.isSpatial) { try { prop.setRovingAtKey(' + keyIndexExpr + ', ' + (spec.roving ? 'true' : 'false') + '); } catch (eRov) {} }\n';
+  }
+
+  return script;
+}
+
 /**
- * Generate script to set an advanced keyframe with easing
+ * Generate script to set an advanced keyframe with temporal & spatial easing
  */
 export function generateSetKeyframeAdvanced(params: {
   compId?: number;
@@ -66,11 +176,15 @@ export function generateSetKeyframeAdvanced(params: {
   layerName?: string;
   property: string;
   time: number;
-  value: number | number[] | string;
+  value: number | number[] | string | { x: number; y: number; z?: number };
   inType?: string;
   outType?: string;
-  inEase?: { speed: number; influence: number };
-  outEase?: { speed: number; influence: number };
+  inEase?: { speed?: number; influence: number } | Array<{ speed?: number; influence: number }>;
+  outEase?: { speed?: number; influence: number } | Array<{ speed?: number; influence: number }>;
+  spatialLinear?: boolean;
+  spatialInTangent?: number[];
+  spatialOutTangent?: number[];
+  roving?: boolean;
 }): string {
   let script = '';
   script += generateProjectCheck();
@@ -87,45 +201,7 @@ export function generateSetKeyframeAdvanced(params: {
 
   script += 'var keyIndex = prop.addKey(keyTime);\n';
   script += 'prop.setValueAtKey(keyIndex, keyValue);\n';
-
-  // Set interpolation types
-  if (params.inType || params.outType) {
-    const inType = params.inType || 'BEZIER';
-    const outType = params.outType || 'BEZIER';
-    script += 'prop.setInterpolationTypeAtKey(keyIndex, ';
-    script += generateInterpolationType(inType) + ', ';
-    script += generateInterpolationType(outType) + ');\n';
-  }
-
-  // Set temporal ease
-  if (params.inEase || params.outEase) {
-    // Determine number of dimensions
-    script += 'var numDims = 1;\n';
-    script += 'if (prop.propertyValueType === PropertyValueType.TwoD) {\n';
-    script += '  numDims = 2;\n';
-    script += '} else if (prop.propertyValueType === PropertyValueType.ThreeD) {\n';
-    script += '  numDims = 3;\n';
-    script += '}\n';
-
-    script += 'var inEaseArr = [];\n';
-    script += 'var outEaseArr = [];\n';
-    script += 'for (var d = 0; d < numDims; d++) {\n';
-
-    if (params.inEase) {
-      script += '  inEaseArr.push(new KeyframeEase(' + params.inEase.speed + ', ' + params.inEase.influence + '));\n';
-    } else {
-      script += '  inEaseArr.push(new KeyframeEase(0, 33.33));\n';
-    }
-
-    if (params.outEase) {
-      script += '  outEaseArr.push(new KeyframeEase(' + params.outEase.speed + ', ' + params.outEase.influence + '));\n';
-    } else {
-      script += '  outEaseArr.push(new KeyframeEase(0, 33.33));\n';
-    }
-
-    script += '}\n';
-    script += 'prop.setTemporalEaseAtKey(keyIndex, inEaseArr, outEaseArr);\n';
-  }
+  script += emitSpatialAndTemporalKeySettings('keyIndex', params);
 
   script += generateResultObject({
     keyIndex: 'keyIndex',
@@ -147,6 +223,7 @@ export function generateApplyEasyEase(params: {
   property: string;
   keyframeIndex?: number;
   type?: string;
+  influence?: number;
 }): string {
   let script = '';
   script += generateProjectCheck();
@@ -155,12 +232,14 @@ export function generateApplyEasyEase(params: {
   script += generatePropertyAccess('layer', params.property);
 
   const easeType = params.type || 'BOTH';
+  const influence = params.influence !== undefined
+    ? Math.max(0.1, Math.min(100, params.influence))
+    : 33.33;
 
   script += 'if (prop.numKeys === 0) {\n';
   script += '  throw new Error("Property has no keyframes");\n';
   script += '}\n';
 
-  // Determine which keyframes to process
   if (params.keyframeIndex) {
     script += 'var startKey = ' + params.keyframeIndex + ';\n';
     script += 'var endKey = ' + params.keyframeIndex + ';\n';
@@ -169,16 +248,11 @@ export function generateApplyEasyEase(params: {
     script += 'var endKey = prop.numKeys;\n';
   }
 
-  // Get number of dimensions
-  script += 'var numDims = 1;\n';
-  script += 'if (prop.propertyValueType === PropertyValueType.TwoD) {\n';
-  script += '  numDims = 2;\n';
-  script += '} else if (prop.propertyValueType === PropertyValueType.ThreeD) {\n';
-  script += '  numDims = 3;\n';
-  script += '}\n';
-
-  script += 'var easeValue = 33.33;\n';
+  script += 'var easeValue = ' + influence + ';\n';
   script += 'for (var k = startKey; k <= endKey; k++) {\n';
+  script += '  var curIn = prop.keyInTemporalEase(k);\n';
+  script += '  var curOut = prop.keyOutTemporalEase(k);\n';
+  script += '  var numDims = (curIn && curIn.length > 0) ? curIn.length : 1;\n';
   script += '  var inEaseArr = [];\n';
   script += '  var outEaseArr = [];\n';
   script += '  for (var d = 0; d < numDims; d++) {\n';
@@ -186,13 +260,13 @@ export function generateApplyEasyEase(params: {
   if (easeType === 'IN' || easeType === 'BOTH') {
     script += '    inEaseArr.push(new KeyframeEase(0, easeValue));\n';
   } else {
-    script += '    inEaseArr.push(prop.keyInTemporalEase(k)[d]);\n';
+    script += '    inEaseArr.push((curIn && curIn[d]) ? curIn[d] : new KeyframeEase(0, 33.33));\n';
   }
 
   if (easeType === 'OUT' || easeType === 'BOTH') {
     script += '    outEaseArr.push(new KeyframeEase(0, easeValue));\n';
   } else {
-    script += '    outEaseArr.push(prop.keyOutTemporalEase(k)[d]);\n';
+    script += '    outEaseArr.push((curOut && curOut[d]) ? curOut[d] : new KeyframeEase(0, 33.33));\n';
   }
 
   script += '  }\n';
@@ -229,28 +303,25 @@ export function generateSetTemporalEase(params: {
   script += generatePropertyAccess('layer', params.property);
 
   script += 'var keyIndex = ' + params.keyframeIndex + ';\n';
-  script += 'if (keyIndex > prop.numKeys) {\n';
+  script += 'if (keyIndex < 1 || keyIndex > prop.numKeys) {\n';
   script += '  throw new Error("Keyframe index out of range");\n';
-  script += '}\n';
-
-  // Get number of dimensions
-  script += 'var numDims = 1;\n';
-  script += 'if (prop.propertyValueType === PropertyValueType.TwoD) {\n';
-  script += '  numDims = 2;\n';
-  script += '} else if (prop.propertyValueType === PropertyValueType.ThreeD) {\n';
-  script += '  numDims = 3;\n';
   script += '}\n';
 
   script += 'var currentInEase = prop.keyInTemporalEase(keyIndex);\n';
   script += 'var currentOutEase = prop.keyOutTemporalEase(keyIndex);\n';
+  script += 'var numDims = (currentInEase && currentInEase.length > 0) ? currentInEase.length : 1;\n';
 
   script += 'var inEaseArr = [];\n';
   script += 'var outEaseArr = [];\n';
 
-  const inSpeed = params.inSpeed !== undefined ? params.inSpeed : 'currentInEase[d].speed';
-  const inInfluence = params.inInfluence !== undefined ? params.inInfluence : 'currentInEase[d].influence';
-  const outSpeed = params.outSpeed !== undefined ? params.outSpeed : 'currentOutEase[d].speed';
-  const outInfluence = params.outInfluence !== undefined ? params.outInfluence : 'currentOutEase[d].influence';
+  const inSpeed = params.inSpeed !== undefined ? params.inSpeed : '(currentInEase[d] ? currentInEase[d].speed : 0)';
+  const inInfluence = params.inInfluence !== undefined
+    ? Math.max(0.1, Math.min(100, params.inInfluence))
+    : '(currentInEase[d] ? currentInEase[d].influence : 33.33)';
+  const outSpeed = params.outSpeed !== undefined ? params.outSpeed : '(currentOutEase[d] ? currentOutEase[d].speed : 0)';
+  const outInfluence = params.outInfluence !== undefined
+    ? Math.max(0.1, Math.min(100, params.outInfluence))
+    : '(currentOutEase[d] ? currentOutEase[d].influence : 33.33)';
 
   script += 'for (var d = 0; d < numDims; d++) {\n';
   script += '  inEaseArr.push(new KeyframeEase(' + inSpeed + ', ' + inInfluence + '));\n';
@@ -574,7 +645,7 @@ export function generateCopyKeyframes(params: {
 }
 
 /**
- * Generate script to get keyframes from a property
+ * Generate script to get keyframes from a property (including temporal ease & spatial tangents)
  */
 export function generateGetKeyframes(params: {
   compId?: number;
@@ -589,22 +660,263 @@ export function generateGetKeyframes(params: {
   script += generateLayerAccess('comp', params.layerIndex, params.layerName);
   script += generatePropertyAccess('layer', params.property);
 
+  script += 'function __interpName(v) {\n';
+  script += '  if (typeof KeyframeInterpolationType !== "undefined") {\n';
+  script += '    if (v === KeyframeInterpolationType.LINEAR) return "LINEAR";\n';
+  script += '    if (v === KeyframeInterpolationType.BEZIER) return "BEZIER";\n';
+  script += '    if (v === KeyframeInterpolationType.HOLD) return "HOLD";\n';
+  script += '  }\n';
+  script += '  return String(v);\n';
+  script += '}\n';
+  script += 'function __serializeEase(arr) {\n';
+  script += '  if (!arr) return [];\n';
+  script += '  var out = [];\n';
+  script += '  for (var e = 0; e < arr.length; e++) {\n';
+  script += '    out.push({ speed: Math.round(arr[e].speed * 1000) / 1000, influence: Math.round(arr[e].influence * 1000) / 1000 });\n';
+  script += '  }\n';
+  script += '  return out;\n';
+  script += '}\n';
+
   script += 'var keyframes = [];\n';
   script += 'for (var i = 1; i <= prop.numKeys; i++) {\n';
   script += '  var kf = {};\n';
   script += '  kf.index = i;\n';
   script += '  kf.time = prop.keyTime(i);\n';
   script += '  kf.value = prop.keyValue(i);\n';
-  script += '  kf.inInterpolation = prop.keyInInterpolationType(i).toString();\n';
-  script += '  kf.outInterpolation = prop.keyOutInterpolationType(i).toString();\n';
+  script += '  kf.inInterpolation = __interpName(prop.keyInInterpolationType(i));\n';
+  script += '  kf.outInterpolation = __interpName(prop.keyOutInterpolationType(i));\n';
+  script += '  try { kf.inEase = __serializeEase(prop.keyInTemporalEase(i)); } catch (eIE) {}\n';
+  script += '  try { kf.outEase = __serializeEase(prop.keyOutTemporalEase(i)); } catch (eOE) {}\n';
+  script += '  if (prop.isSpatial) {\n';
+  script += '    try {\n';
+  script += '      kf.spatialInTangent = prop.keyInSpatialTangent(i);\n';
+  script += '      kf.spatialOutTangent = prop.keyOutSpatialTangent(i);\n';
+  script += '      kf.spatialContinuous = prop.keySpatialContinuous(i);\n';
+  script += '      kf.spatialAutoBezier = prop.keySpatialAutoBezier(i);\n';
+  script += '      kf.roving = prop.keyRoving(i);\n';
+  script += '    } catch (eSp) {}\n';
+  script += '  }\n';
   script += '  keyframes.push(kf);\n';
   script += '}\n';
 
   script += 'var result = {};\n';
   script += 'result.property = "' + escapeString(params.property) + '";\n';
+  script += 'result.matchName = prop.matchName || null;\n';
+  script += 'result.isSpatial = !!prop.isSpatial;\n';
+  script += 'try { result.dimensionsSeparated = !!prop.dimensionsSeparated; } catch (eDS) {}\n';
+  script += 'result.currentValue = prop.value;\n';
   script += 'result.numKeys = prop.numKeys;\n';
   script += 'result.keyframes = keyframes;\n';
   script += 'result;\n';
 
   return script;
+}
+
+/**
+ * Generate script to batch-author keyframes across one or multiple properties on a layer in a single undo group.
+ */
+export function generateSetKeyframesBatch(params: {
+  compId?: number;
+  compName?: string;
+  layerIndex?: number;
+  layerName?: string;
+  property?: string;
+  spatialLinear?: boolean;
+  clearExisting?: boolean;
+  keyframes?: KeyframeSpec[];
+  tracks?: Array<{
+    property: string;
+    spatialLinear?: boolean;
+    clearExisting?: boolean;
+    keyframes: KeyframeSpec[];
+  }>;
+}): string {
+  const tracks = params.tracks && params.tracks.length > 0
+    ? params.tracks
+    : (params.property && Array.isArray(params.keyframes) && params.keyframes.length > 0
+      ? [{
+          property: params.property,
+          spatialLinear: params.spatialLinear,
+          clearExisting: params.clearExisting,
+          keyframes: params.keyframes
+        }]
+      : null);
+
+  if (!tracks || tracks.length === 0) {
+    throw new Error('Provide either (property + non-empty keyframes) or a non-empty tracks array');
+  }
+
+  let script = '';
+  script += generateProjectCheck();
+  script += generateCompAccess(params.compId, params.compName);
+  script += generateLayerAccess('comp', params.layerIndex, params.layerName);
+  script += 'var trackResults = [];\n';
+
+  for (let t = 0; t < tracks.length; t++) {
+    const track = tracks[t];
+    if (!track.property || !Array.isArray(track.keyframes) || track.keyframes.length === 0) {
+      throw new Error('tracks[' + t + '] requires a property string and a non-empty keyframes array');
+    }
+    for (let k = 0; k < track.keyframes.length; k++) {
+      const kf = track.keyframes[k];
+      if (typeof kf.time !== 'number' || !Number.isFinite(kf.time)) {
+        throw new Error('tracks[' + t + '].keyframes[' + k + '].time must be a finite number');
+      }
+    }
+
+    script += '(function() {\n';
+    script += generatePropertyAccess('layer', track.property);
+    script += 'if (!prop.canVaryOverTime) {\n';
+    script += '  throw new Error("Property cannot have keyframes: ' + escapeString(track.property) + '");\n';
+    script += '}\n';
+    if (track.clearExisting) {
+      script += 'while (prop.numKeys > 0) { prop.removeKey(1); }\n';
+    }
+
+    // Two-pass authoring: add & set all values first so key indices settle in chronological order,
+    // then apply interpolation, temporal ease, and spatial tangents at each key's final index.
+    for (let k = 0; k < track.keyframes.length; k++) {
+      const kf = track.keyframes[k];
+      script += 'var ki_add_' + t + '_' + k + ' = prop.addKey(' + kf.time + ');\n';
+      script += 'prop.setValueAtKey(ki_add_' + t + '_' + k + ', ' + formatKeyframeValue(kf.value) + ');\n';
+    }
+    for (let k = 0; k < track.keyframes.length; k++) {
+      const kf = track.keyframes[k];
+      const mergedSpec: KeyframeSpec = {
+        ...kf,
+        spatialLinear: kf.spatialLinear !== undefined ? kf.spatialLinear : track.spatialLinear
+      };
+      if (mergedSpec.inType || mergedSpec.outType || mergedSpec.inEase || mergedSpec.outEase ||
+          mergedSpec.spatialLinear || mergedSpec.spatialInTangent || mergedSpec.spatialOutTangent ||
+          mergedSpec.roving !== undefined) {
+        script += 'var ki_' + t + '_' + k + ' = prop.nearestKeyIndex(' + kf.time + ');\n';
+        script += emitSpatialAndTemporalKeySettings('ki_' + t + '_' + k, mergedSpec, '_' + t + '_' + k);
+      }
+    }
+
+    script += 'trackResults.push({ property: "' + escapeString(track.property) + '", keysWritten: ' + track.keyframes.length + ', totalKeys: prop.numKeys });\n';
+    script += '})();\n';
+  }
+
+  script += generateResultObject({
+    layerName: 'layer.name',
+    tracksUpdated: String(tracks.length),
+    tracks: 'trackResults'
+  });
+
+  return wrapInUndoGroup(script, 'Batch Set Keyframes');
+}
+
+/**
+ * Generate script to delete specific keyframes or clear all keyframes on a property.
+ */
+export function generateDeleteKeyframes(params: {
+  compId?: number;
+  compName?: string;
+  layerIndex?: number;
+  layerName?: string;
+  property: string;
+  keyframeIndices?: number[];
+  timeRange?: { start: number; end: number };
+  time?: number;
+  all?: boolean;
+}): string {
+  if (!params.property) {
+    throw new Error('delete_keyframes requires property');
+  }
+  const hasIndices = Array.isArray(params.keyframeIndices) && params.keyframeIndices.length > 0;
+  const hasRange = params.timeRange !== undefined && typeof params.timeRange.start === 'number' && typeof params.timeRange.end === 'number';
+  const hasTime = typeof params.time === 'number' && Number.isFinite(params.time);
+  if (!params.all && !hasIndices && !hasRange && !hasTime) {
+    throw new Error('Provide one of: all: true, keyframeIndices, timeRange ({ start, end }), or time');
+  }
+
+  let script = '';
+  script += generateProjectCheck();
+  script += generateCompAccess(params.compId, params.compName);
+  script += generateLayerAccess('comp', params.layerIndex, params.layerName);
+  script += generatePropertyAccess('layer', params.property);
+
+  script += 'var removedCount = 0;\n';
+  if (params.all) {
+    script += 'while (prop.numKeys > 0) { prop.removeKey(1); removedCount++; }\n';
+  } else if (hasIndices) {
+    const sortedDesc = Array.from(new Set(params.keyframeIndices!)).sort((a, b) => b - a);
+    for (const idx of sortedDesc) {
+      if (!Number.isInteger(idx) || idx < 1) {
+        throw new Error('keyframeIndices must contain positive integers (>= 1)');
+      }
+    }
+    script += 'var idxs = ' + arrayToES3(sortedDesc) + ';\n';
+    script += 'for (var i = 0; i < idxs.length; i++) {\n';
+    script += '  if (idxs[i] >= 1 && idxs[i] <= prop.numKeys) {\n';
+    script += '    prop.removeKey(idxs[i]);\n';
+    script += '    removedCount++;\n';
+    script += '  }\n';
+    script += '}\n';
+  } else if (hasRange) {
+    script += 'var tStart = ' + params.timeRange!.start + ';\n';
+    script += 'var tEnd = ' + params.timeRange!.end + ';\n';
+    script += 'for (var k = prop.numKeys; k >= 1; k--) {\n';
+    script += '  var kt = prop.keyTime(k);\n';
+    script += '  if (kt >= tStart - 1e-6 && kt <= tEnd + 1e-6) {\n';
+    script += '    prop.removeKey(k);\n';
+    script += '    removedCount++;\n';
+    script += '  }\n';
+    script += '}\n';
+  } else if (hasTime) {
+    script += 'if (prop.numKeys > 0) {\n';
+    script += '  var nk = prop.nearestKeyIndex(' + params.time + ');\n';
+    script += '  if (Math.abs(prop.keyTime(nk) - ' + params.time + ') <= Math.max(0.001, comp.frameDuration / 2)) {\n';
+    script += '    prop.removeKey(nk);\n';
+    script += '    removedCount = 1;\n';
+    script += '  }\n';
+    script += '}\n';
+  }
+
+  script += generateResultObject({
+    property: '"' + escapeString(params.property) + '"',
+    removed: 'removedCount',
+    remainingKeys: 'prop.numKeys'
+  });
+
+  return wrapInUndoGroup(script, 'Delete Keyframes');
+}
+
+/**
+ * Generate script to set a static value on any property path without creating unwanted keyframes.
+ */
+export function generateSetPropertyValue(params: {
+	compId?: number;
+	compName?: string;
+	layerIndex?: number;
+	layerName?: string;
+	property: string;
+	value: number | number[] | boolean | string | { x: number; y: number; z?: number } | { r: number; g: number; b: number; a?: number };
+}): string {
+	if (!params.property) {
+		throw new Error('set_property_value requires property');
+	}
+	const valExpr = formatKeyframeValue(params.value);
+
+	let script = '';
+	script += generateProjectCheck();
+	script += generateCompAccess(params.compId, params.compName);
+	script += generateLayerAccess('comp', params.layerIndex, params.layerName);
+	script += generatePropertyAccess('layer', params.property);
+
+	script += 'if (prop.numKeys > 0) {\n';
+	script += '  throw new Error("Property already has " + prop.numKeys + " keyframe(s); use set_keyframe to edit animated properties or delete_keyframes first: ' + escapeString(params.property) + '");\n';
+	script += '}\n';
+	script += 'prop.setValue(' + valExpr + ');\n';
+
+  script += generateResultObject({
+    layerName: 'layer.name',
+    property: '"' + escapeString(params.property) + '"',
+    matchName: 'prop.matchName || null',
+    value: 'prop.value',
+    numKeys: 'prop.numKeys'
+  });
+
+  return wrapInUndoGroup(script, 'Set Property Value');
 }

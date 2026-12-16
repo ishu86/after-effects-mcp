@@ -37,7 +37,13 @@ export const SHAPE_MATCH_NAMES = {
   fillColor: 'ADBE Vector Fill Color',
   stroke: 'ADBE Vector Graphic - Stroke',
   strokeColor: 'ADBE Vector Stroke Color',
-  strokeWidth: 'ADBE Vector Stroke Width'
+  strokeWidth: 'ADBE Vector Stroke Width',
+  strokeLineCap: 'ADBE Vector Stroke Line Cap',
+  strokeLineJoin: 'ADBE Vector Stroke Line Join',
+  strokeDashes: 'ADBE Vector Stroke Dashes',
+  strokeDash1: 'ADBE Vector Stroke Dash 1',
+  strokeGap1: 'ADBE Vector Stroke Gap 1',
+  strokeDashOffset: 'ADBE Vector Stroke Offset'
 };
 
 /**
@@ -283,6 +289,10 @@ export function generateCreatePath(params: {
   fillColor?: { r: number; g: number; b: number };
   strokeColor?: { r: number; g: number; b: number };
   strokeWidth?: number;
+  lineCap?: 'butt' | 'round' | 'projecting';
+  lineJoin?: 'miter' | 'round' | 'bevel';
+  dashes?: number[];
+  dashOffset?: number;
   position?: { x: number; y: number };
 }): string {
   validatePathPoints(params.vertices, params.inTangents, params.outTangents);
@@ -329,6 +339,31 @@ export function generateCreatePath(params: {
     script += 'stroke.property("' + SHAPE_MATCH_NAMES.strokeColor + '").setValue(' + colorToES3(params.strokeColor) + ');\n';
     if (params.strokeWidth !== undefined) {
       script += 'stroke.property("' + SHAPE_MATCH_NAMES.strokeWidth + '").setValue(' + params.strokeWidth + ');\n';
+    }
+    if (params.lineCap !== undefined) {
+      const capMap: Record<string, number> = { butt: 1, round: 2, projecting: 3 };
+      if (!capMap[params.lineCap]) throw new Error('lineCap must be butt, round, or projecting');
+      script += 'stroke.property("' + SHAPE_MATCH_NAMES.strokeLineCap + '").setValue(' + capMap[params.lineCap] + ');\n';
+    }
+    if (params.lineJoin !== undefined) {
+      const joinMap: Record<string, number> = { miter: 1, round: 2, bevel: 3 };
+      if (!joinMap[params.lineJoin]) throw new Error('lineJoin must be miter, round, or bevel');
+      script += 'stroke.property("' + SHAPE_MATCH_NAMES.strokeLineJoin + '").setValue(' + joinMap[params.lineJoin] + ');\n';
+    }
+    if (params.dashes && params.dashes.length > 0) {
+      script += 'var dashGrp = stroke.property("' + SHAPE_MATCH_NAMES.strokeDashes + '");\n';
+      script += 'if (dashGrp) {\n';
+      script += '  var d1 = dashGrp.addProperty("' + SHAPE_MATCH_NAMES.strokeDash1 + '");\n';
+      script += '  if (d1) d1.setValue(' + params.dashes[0] + ');\n';
+      if (params.dashes.length > 1) {
+        script += '  var g1 = dashGrp.addProperty("' + SHAPE_MATCH_NAMES.strokeGap1 + '");\n';
+        script += '  if (g1) g1.setValue(' + params.dashes[1] + ');\n';
+      }
+      if (params.dashOffset !== undefined) {
+        script += '  var dOff = dashGrp.addProperty("' + SHAPE_MATCH_NAMES.strokeDashOffset + '");\n';
+        script += '  if (dOff) dOff.setValue(' + params.dashOffset + ');\n';
+      }
+      script += '}\n';
     }
   }
 
